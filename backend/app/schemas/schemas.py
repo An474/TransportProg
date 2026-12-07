@@ -1,28 +1,31 @@
 from datetime import datetime, date
-from typing import Optional, List, Dict, Any
-from pydantic import BaseModel, Field
+from typing import Optional, List, Dict, Any, Literal
+from pydantic import BaseModel, Field, ConfigDict
 
 # ----------------- User Schemas -----------------
 class UserBase(BaseModel):
-    username: str
-    full_name: str
-    role: str = "dispatcher"
+    username: str = Field(..., min_length=2, max_length=50)
+    full_name: str = Field(..., min_length=1, max_length=100)
+    role: Literal["admin", "dispatcher", "viewer"] = "dispatcher"
     is_active: bool = True
 
 class UserCreate(UserBase):
-    password: str
+    password: str = Field(..., min_length=4, max_length=128)
 
 class UserUpdate(BaseModel):
-    full_name: Optional[str] = None
-    role: Optional[str] = None
+    full_name: Optional[str] = Field(None, min_length=1, max_length=100)
+    role: Optional[Literal["admin", "dispatcher", "viewer"]] = None
     is_active: Optional[bool] = None
-    password: Optional[str] = None
+    password: Optional[str] = Field(None, min_length=4, max_length=128)
+
+class PasswordChangeRequest(BaseModel):
+    current_password: str = Field(..., min_length=1)
+    new_password: str = Field(..., min_length=4, max_length=128)
 
 class UserOut(UserBase):
     id: int
     created_at: datetime
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
 
 class Token(BaseModel):
     access_token: str
@@ -41,8 +44,7 @@ class CompanyBase(BaseModel):
 
 class CompanyOut(CompanyBase):
     id: int
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
 
 class DepartmentBase(BaseModel):
     name: str
@@ -52,8 +54,7 @@ class DepartmentBase(BaseModel):
 
 class DepartmentOut(DepartmentBase):
     id: int
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
 
 # ----------------- Driver Schemas -----------------
 class DriverBase(BaseModel):
@@ -62,6 +63,8 @@ class DriverBase(BaseModel):
     position: Optional[str] = "Водитель"
     department_id: Optional[int] = None
     status: Optional[str] = "ACTIVE"
+    driving_contract_number: Optional[str] = None
+    driving_contract_url: Optional[str] = None
     notes: Optional[str] = None
 
 class DriverCreate(DriverBase):
@@ -73,6 +76,8 @@ class DriverUpdate(BaseModel):
     position: Optional[str] = None
     department_id: Optional[int] = None
     status: Optional[str] = None
+    driving_contract_number: Optional[str] = None
+    driving_contract_url: Optional[str] = None
     notes: Optional[str] = None
 
 class DriverOut(DriverBase):
@@ -80,8 +85,7 @@ class DriverOut(DriverBase):
     department_name: Optional[str] = None
     current_vehicle_plate: Optional[str] = None
     created_at: datetime
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
 
 # ----------------- Assignment Schemas -----------------
 class AssignmentCreate(BaseModel):
@@ -107,8 +111,7 @@ class AssignmentOut(BaseModel):
     is_active: bool
     notes: Optional[str] = None
     created_at: datetime
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
 
 # ----------------- Vehicle Schemas -----------------
 class VehicleBase(BaseModel):
@@ -121,16 +124,19 @@ class VehicleBase(BaseModel):
     vin: Optional[str] = None
     tech_passport_number: Optional[str] = None
     tech_passport_date: Optional[date] = None
+    tech_passport_url: Optional[str] = None
     color: Optional[str] = None
     fuel_card_number: Optional[str] = None
     lease_contract: Optional[str] = None
     insurance_expiry: Optional[date] = None
+    insurance_url: Optional[str] = None
     inspection_expiry: Optional[date] = None
+    inspection_url: Optional[str] = None
     inspection_interval_months: int = 12
     has_gps: bool = False
     has_branding: bool = False
     status: str = "ACTIVE"
-    current_mileage: int = 0
+    current_mileage: int = Field(0, ge=0)
     location_notes: Optional[str] = None
     notes: Optional[str] = None
 
@@ -147,16 +153,19 @@ class VehicleUpdate(BaseModel):
     vin: Optional[str] = None
     tech_passport_number: Optional[str] = None
     tech_passport_date: Optional[date] = None
+    tech_passport_url: Optional[str] = None
     color: Optional[str] = None
     fuel_card_number: Optional[str] = None
     lease_contract: Optional[str] = None
     insurance_expiry: Optional[date] = None
+    insurance_url: Optional[str] = None
     inspection_expiry: Optional[date] = None
-    inspection_interval_months: Optional[int] = None
+    inspection_url: Optional[str] = None
+    inspection_interval_months: Optional[int] = Field(None, ge=1, le=60)
     has_gps: Optional[bool] = None
     has_branding: Optional[bool] = None
     status: Optional[str] = None
-    current_mileage: Optional[int] = None
+    current_mileage: Optional[int] = Field(None, ge=0)
     location_notes: Optional[str] = None
     notes: Optional[str] = None
 
@@ -174,8 +183,7 @@ class VehicleOut(VehicleBase):
     inspection_state: str = "OK"  # OK, WARNING (<30 days), EXPIRED (<0 days), UNSET
     
     created_at: datetime
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
 
 # ----------------- Waybill Schemas -----------------
 class WaybillBase(BaseModel):
@@ -185,25 +193,27 @@ class WaybillBase(BaseModel):
     period_month: Optional[str] = None
     issue_date: date = Field(default_factory=date.today)
     valid_until: Optional[date] = None
-    start_odometer: int = 0
-    end_odometer: int = 0
-    total_distance: int = 0
+    start_odometer: int = Field(0, ge=0)
+    end_odometer: int = Field(0, ge=0)
+    total_distance: int = Field(0, ge=0)
     is_lost: bool = False
     weekly_returns: Optional[str] = '{"w1":false,"w2":false,"w3":false,"w4":false}'
     status: str = "ISSUED"
     notes: Optional[str] = None
 
 class WaybillCreate(WaybillBase):
-    pass
+    sync_assignment: bool = False
 
 class WaybillUpdate(BaseModel):
     waybill_number: Optional[str] = None
+    vehicle_id: Optional[int] = None
     driver_id: Optional[int] = None
+    period_month: Optional[str] = None
     issue_date: Optional[date] = None
     valid_until: Optional[date] = None
-    start_odometer: Optional[int] = None
-    end_odometer: Optional[int] = None
-    total_distance: Optional[int] = None
+    start_odometer: Optional[int] = Field(None, ge=0)
+    end_odometer: Optional[int] = Field(None, ge=0)
+    total_distance: Optional[int] = Field(None, ge=0)
     is_lost: Optional[bool] = None
     weekly_returns: Optional[str] = None
     status: Optional[str] = None
@@ -215,8 +225,7 @@ class WaybillOut(WaybillBase):
     driver_name: str
     driver_phone: Optional[str] = None
     created_at: datetime
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
 
 # ----------------- Fine Schemas -----------------
 class FineBase(BaseModel):
@@ -227,7 +236,7 @@ class FineBase(BaseModel):
     accounting_date: Optional[date] = None
     driver_notified_date: Optional[date] = None
     payment_date: Optional[date] = None
-    amount: float = 0.0
+    amount: float = Field(0.0, ge=0)
     status: str = "NEW"
     is_not_our_car: bool = False
     in_official_memo: bool = False
@@ -244,7 +253,7 @@ class FineUpdate(BaseModel):
     accounting_date: Optional[date] = None
     driver_notified_date: Optional[date] = None
     payment_date: Optional[date] = None
-    amount: Optional[float] = None
+    amount: Optional[float] = Field(None, ge=0)
     status: Optional[str] = None
     is_not_our_car: Optional[bool] = None
     in_official_memo: Optional[bool] = None
@@ -258,8 +267,7 @@ class FineOut(FineBase):
     driver_phone: Optional[str] = None
     department_name: Optional[str] = None
     created_at: datetime
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
 
 # ----------------- Maintenance Schemas -----------------
 class MaintenanceBase(BaseModel):
@@ -268,10 +276,10 @@ class MaintenanceBase(BaseModel):
     request_date: date = Field(default_factory=date.today)
     appointment_date: Optional[date] = None
     completion_date: Optional[date] = None
-    mileage_at_service: int = 0
+    mileage_at_service: int = Field(0, ge=0)
     service_type: str = "SCHEDULED_TO"
     contractor: Optional[str] = None
-    cost: float = 0.0
+    cost: float = Field(0.0, ge=0)
     document_number: Optional[str] = None
     status: str = "REQUESTED"
     description: Optional[str] = None
@@ -285,10 +293,10 @@ class MaintenanceUpdate(BaseModel):
     request_date: Optional[date] = None
     appointment_date: Optional[date] = None
     completion_date: Optional[date] = None
-    mileage_at_service: Optional[int] = None
+    mileage_at_service: Optional[int] = Field(None, ge=0)
     service_type: Optional[str] = None
     contractor: Optional[str] = None
-    cost: Optional[float] = None
+    cost: Optional[float] = Field(None, ge=0)
     document_number: Optional[str] = None
     status: Optional[str] = None
     description: Optional[str] = None
@@ -299,18 +307,17 @@ class MaintenanceOut(MaintenanceBase):
     plate_number: str
     driver_name: Optional[str] = None
     created_at: datetime
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
 
 # ----------------- Fuel Schemas -----------------
 class FuelLogBase(BaseModel):
     vehicle_id: int
     driver_id: Optional[int] = None
     period_date: date = Field(default_factory=date.today)
-    consumption_rate: float = 0.0
-    distance_traveled: int = 0
-    calculated_liters: float = 0.0
-    actual_liters: float = 0.0
+    consumption_rate: float = Field(0.0, ge=0)
+    distance_traveled: int = Field(0, ge=0)
+    calculated_liters: float = Field(0.0, ge=0)
+    actual_liters: float = Field(0.0, ge=0)
     deviation_liters: float = 0.0
     fuel_card_number: Optional[str] = None
     notes: Optional[str] = None
@@ -318,13 +325,22 @@ class FuelLogBase(BaseModel):
 class FuelLogCreate(FuelLogBase):
     pass
 
+class FuelLogUpdate(BaseModel):
+    driver_id: Optional[int] = None
+    period_date: Optional[date] = None
+    consumption_rate: Optional[float] = Field(None, ge=0)
+    distance_traveled: Optional[int] = Field(None, ge=0)
+    calculated_liters: Optional[float] = Field(None, ge=0)
+    actual_liters: Optional[float] = Field(None, ge=0)
+    fuel_card_number: Optional[str] = None
+    notes: Optional[str] = None
+
 class FuelLogOut(FuelLogBase):
     id: int
     plate_number: str
     driver_name: Optional[str] = None
     created_at: datetime
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
 
 # ----------------- Audit Schema -----------------
 class AuditLogOut(BaseModel):
@@ -336,8 +352,7 @@ class AuditLogOut(BaseModel):
     action: str
     changes_json: Optional[str] = None
     created_at: datetime
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(from_attributes=True)
 
 # ----------------- Dashboard Stats -----------------
 class DashboardStats(BaseModel):

@@ -19,6 +19,9 @@ def create_company(
     db: Session = Depends(get_db),
     current_user: User = Depends(require_roles(["admin", "dispatcher"]))
 ):
+    existing = db.query(Company).filter(Company.name == comp_in.name).first()
+    if existing:
+        raise HTTPException(status_code=400, detail=f"Компания «{comp_in.name}» уже существует")
     comp = Company(**comp_in.model_dump())
     db.add(comp)
     db.commit()
@@ -36,6 +39,9 @@ def create_department(
     db: Session = Depends(get_db),
     current_user: User = Depends(require_roles(["admin", "dispatcher"]))
 ):
+    existing = db.query(Department).filter(Department.name == dept_in.name).first()
+    if existing:
+        raise HTTPException(status_code=400, detail=f"Подразделение «{dept_in.name}» уже существует")
     dept = Department(**dept_in.model_dump())
     db.add(dept)
     db.commit()

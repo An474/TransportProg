@@ -1,19 +1,30 @@
-version: '3.8'
-
 services:
   transport-app:
     build: .
     container_name: transport_department_app
     restart: unless-stopped
     ports:
-      - "8000:8000"
+      - "${APP_PORT:-8000}:8000"
     volumes:
       - ./backend/data:/app/backend/data
+      - ./Backups:/app/Backups
     environment:
-      - DATABASE_URL=sqlite:///./data/transport.db
-      - SECRET_KEY=corporate-transport-department-secure-key-2026
-      # To switch to PostgreSQL on server, simply uncomment below:
-      # - DATABASE_URL=postgresql+psycopg2://postgres:password@postgres-db:5432/transport_db
+      - TZ=${TZ:-Asia/Almaty}
+      - DATABASE_URL=${DATABASE_URL:-sqlite:////app/backend/data/transport.db}
+      - BACKUP_DIR=/app/Backups
+      - UPLOAD_DIR=/app/backend/data/uploads
+      - SECRET_KEY=${SECRET_KEY:-}
+      - CORS_ORIGINS=${CORS_ORIGINS:-*}
+      - BACKUP_RETENTION_COUNT=${BACKUP_RETENTION_COUNT:-30}
+      - GITHUB_REPO=${GITHUB_REPO:-An474/TransportProg}
+      - GITHUB_TOKEN=${GITHUB_TOKEN:-}
+      - AUTO_RESTART_ON_UPDATE=${AUTO_RESTART_ON_UPDATE:-true}
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/v1/health', timeout=3)"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
 
   # Optional PostgreSQL service for cloud hosting:
   # postgres-db:

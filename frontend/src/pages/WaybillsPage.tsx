@@ -1,18 +1,18 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useState, useCallback } from 'react';
 import {
   Table, Card, Button, Input, Select, Tag, Space, Modal, Form,
-  Row, Col, DatePicker, message, Typography, Checkbox, Tooltip, Popconfirm
+  Row, Col, DatePicker, message, Typography, Checkbox, Tooltip, Popconfirm, InputNumber
 } from 'antd';
 import {
-  FileTextOutlined, PlusOutlined, SearchOutlined, WarningOutlined,
-  CheckCircleOutlined, CloseCircleOutlined, CarOutlined
+  PlusOutlined, SearchOutlined, EditOutlined, DeleteOutlined, CarOutlined, UploadOutlined
 } from '@ant-design/icons';
 import dayjs from 'dayjs';
 import { apiClient } from '../api/client';
 import { Waybill, Vehicle, Driver } from '../types';
 import { useAuth } from '../context/AuthContext';
+import { ExcelImportModal } from '../components/ExcelImportModal';
 
-const { Title, Text } = Typography;
+const { Text } = Typography;
 const { Option } = Select;
 
 export const WaybillsPage: React.FC = () => {
@@ -20,6 +20,7 @@ export const WaybillsPage: React.FC = () => {
   const [vehicles, setVehicles] = useState<Vehicle[]>([]);
   const [drivers, setDrivers] = useState<Driver[]>([]);
   const [loading, setLoading] = useState(false);
+  const [saving, setSaving] = useState(false);
 
   // Filters
   const [searchQuery, setSearchQuery] = useState('');
@@ -27,54 +28,75 @@ export const WaybillsPage: React.FC = () => {
 
   // Modals
   const [isModalOpen, setIsModalOpen] = useState(false);
+  const [isImportOpen, setIsImportOpen] = useState(false);
   const [editingWaybill, setEditingWaybill] = useState<Waybill | null>(null);
+  const [togglingWeekKey, setTogglingWeekKey] = useState<string | null>(null);
 
   const [form] = Form.useForm();
   const { hasRole } = useAuth();
 
-  const loadData = async () => {
-    setLoading(true);
+  const loadReferences = useCallback(async () => {
     try {
-      const [wList, vList, dList] = await Promise.all([
-        apiClient.getWaybills({ query: searchQuery, status: selectedStatus }),
+      const [vList, dList] = await Promise.all([
         apiClient.getVehicles(),
         apiClient.getDrivers(),
       ]);
-      setWaybills(wList);
       setVehicles(vList);
       setDrivers(dList);
+    } catch {
+      message.error('Ошибка загрузки справочников');
+    }
+  }, []);
+
+  const loadData = useCallback(async () => {
+    setLoading(true);
+    try {
+      const wList = await apiClient.getWaybills({ query: searchQuery, status: selectedStatus });
+      setWaybills(wList);
     } catch {
       message.error('Ошибка загрузки путевых листов');
     } finally {
       setLoading(false);
     }
-  };
+  }, [searchQuery, selectedStatus]);
 
   useEffect(() => {
-    loadData();
-  }, [selectedStatus]);
+    loadReferences();
+  }, [loadReferences]);
 
-  const handleSearch = () => {
-    loadData();
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      loadData();
+    }, searchQuery ? 300 : 0);
+    return () => clearTimeout(timer);
+  }, [loadData, searchQuery]);
+
+  const hasActiveFilters = Boolean(searchQuery || selectedStatus);
+
+  const handleResetFilters = () => {
+    setSearchQuery('');
+    setSelectedStatus(undefined);
   };
 
   const handleOpenModal = (w?: Waybill) => {
+    form.resetFields();
     if (w) {
       setEditingWaybill(w);
       form.setFieldsValue({
         ...w,
+        period_month: w.period_month ? dayjs(w.period_month, 'YYYY-MM') : null,
         issue_date: dayjs(w.issue_date),
         valid_until: w.valid_until ? dayjs(w.valid_until) : null,
       });
     } else {
       setEditingWaybill(null);
-      form.resetFields();
       form.setFieldsValue({
         issue_date: dayjs(),
         valid_until: dayjs().endOf('month'),
-        period_month: dayjs().format('YYYY-MM'),
+        period_month: dayjs(),
         status: 'ISSUED',
         is_lost: false,
+        sync_assignment: false,
       });
     }
     setIsModalOpen(true);
@@ -93,9 +115,13 @@ export const WaybillsPage: React.FC = () => {
   };
 
   const handleSaveWaybill = async (values: any) => {
+    setSaving(true);
     try {
       const payload = {
         ...values,
+        period_month: values.period_month
+          ? (dayjs.isDayjs(values.period_month) ? values.period_month.format('YYYY-MM') : values.period_month)
+          : null,
         issue_date: values.issue_date.format('YYYY-MM-DD'),
         valid_until: values.valid_until ? values.valid_until.format('YYYY-MM-DD') : null,
       };
@@ -109,12 +135,29 @@ export const WaybillsPage: React.FC = () => {
       }
       setIsModalOpen(false);
       loadData();
+      loadReferences();
     } catch (err: any) {
       message.error(err.response?.data?.detail || 'Ошибка сохранения');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleDeleteWaybill = async (w: Waybill) => {
+    try {
+      await apiClient.deleteWaybill(w.id);
+      message.success(`Путевой лист №${w.waybill_number} удален`);
+      loadData();
+      loadReferences();
+    } catch (err: any) {
+      message.error(err.response?.data?.detail || 'Ошибка удаления');
     }
   };
 
   const handleToggleWeek = async (w: Waybill, weekKey: 'w1' | 'w2' | 'w3' | 'w4') => {
+    const lockKey = `${w.id}-${weekKey}`;
+    if (togglingWeekKey) return;
+    setTogglingWeekKey(lockKey);
     try {
       let state = { w1: false, w2: false, w3: false, w4: false };
       try {
@@ -125,9 +168,11 @@ export const WaybillsPage: React.FC = () => {
       await apiClient.updateWaybill(w.id, {
         weekly_returns: JSON.stringify(state)
       });
-      loadData();
-    } catch {
-      message.error('Ошибка сохранения статуса недели');
+      await loadData();
+    } catch (err: any) {
+      message.error(err.response?.data?.detail || 'Ошибка сохранения статуса недели');
+    } finally {
+      setTogglingWeekKey(null);
     }
   };
 
@@ -136,8 +181,8 @@ export const WaybillsPage: React.FC = () => {
       await apiClient.updateWaybill(w.id, { is_lost: true, status: 'LOST' });
       message.warning(`Путевой лист №${w.waybill_number} помечен как утерянный`);
       loadData();
-    } catch {
-      message.error('Ошибка');
+    } catch (err: any) {
+      message.error(err.response?.data?.detail || 'Ошибка обновления статуса');
     }
   };
 
@@ -194,12 +239,14 @@ export const WaybillsPage: React.FC = () => {
         try {
           state = JSON.parse(r.weekly_returns);
         } catch {}
+        const canEdit = hasRole(['admin', 'dispatcher']);
+        const rowBusy = togglingWeekKey?.startsWith(`${r.id}-`);
         return (
-          <Space orientation="horizontal" size="small">
-            <Checkbox checked={state.w1} onChange={() => handleToggleWeek(r, 'w1')}>1н</Checkbox>
-            <Checkbox checked={state.w2} onChange={() => handleToggleWeek(r, 'w2')}>2н</Checkbox>
-            <Checkbox checked={state.w3} onChange={() => handleToggleWeek(r, 'w3')}>3н</Checkbox>
-            <Checkbox checked={state.w4} onChange={() => handleToggleWeek(r, 'w4')}>4н</Checkbox>
+          <Space size="small">
+            <Checkbox disabled={!canEdit || rowBusy} checked={state.w1} onChange={() => handleToggleWeek(r, 'w1')}>1н</Checkbox>
+            <Checkbox disabled={!canEdit || rowBusy} checked={state.w2} onChange={() => handleToggleWeek(r, 'w2')}>2н</Checkbox>
+            <Checkbox disabled={!canEdit || rowBusy} checked={state.w3} onChange={() => handleToggleWeek(r, 'w3')}>3н</Checkbox>
+            <Checkbox disabled={!canEdit || rowBusy} checked={state.w4} onChange={() => handleToggleWeek(r, 'w4')}>4н</Checkbox>
           </Space>
         );
       },
@@ -226,13 +273,28 @@ export const WaybillsPage: React.FC = () => {
         <Space size="small">
           {hasRole(['admin', 'dispatcher']) && (
             <>
-              <Button size="small" onClick={() => handleOpenModal(r)}>Ред.</Button>
-              {!r.is_lost && (
+              <Tooltip title="Редактировать">
+                <Button size="small" icon={<EditOutlined />} onClick={() => handleOpenModal(r)} />
+              </Tooltip>
+              {!r.is_lost && r.status !== 'RETURNED' && (
                 <Popconfirm title="Отметить как утерянную?" onConfirm={() => handleMarkLost(r)} okText="Да" cancelText="Нет">
                   <Button size="small" danger>Утеря</Button>
                 </Popconfirm>
               )}
             </>
+          )}
+          {hasRole(['admin']) && (
+            <Popconfirm
+              title={`Удалить путевой лист №${r.waybill_number}?`}
+              description="Запись будет удалена безвозвратно, пробег авто пересчитается."
+              onConfirm={() => handleDeleteWaybill(r)}
+              okText="Удалить"
+              cancelText="Отмена"
+            >
+              <Tooltip title="Удалить путевой лист">
+                <Button size="small" danger icon={<DeleteOutlined />} />
+              </Tooltip>
+            </Popconfirm>
           )}
         </Space>
       ),
@@ -249,7 +311,7 @@ export const WaybillsPage: React.FC = () => {
               prefix={<SearchOutlined />}
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              onPressEnter={handleSearch}
+              onPressEnter={loadData}
               allowClear
             />
           </Col>
@@ -268,12 +330,19 @@ export const WaybillsPage: React.FC = () => {
             </Select>
           </Col>
           <Col xs={24} sm={8} md={11} style={{ textAlign: 'right' }}>
-            <Space>
-              <Button onClick={handleSearch} type="primary">Применить</Button>
+            <Space wrap>
+              {hasActiveFilters && (
+                <Button onClick={handleResetFilters}>Сбросить</Button>
+              )}
               {hasRole(['admin', 'dispatcher']) && (
-                <Button icon={<PlusOutlined />} type="primary" onClick={() => handleOpenModal()}>
-                  Выписать путевой лист
-                </Button>
+                <>
+                  <Button icon={<UploadOutlined />} onClick={() => setIsImportOpen(true)}>
+                    Импорт Excel
+                  </Button>
+                  <Button icon={<PlusOutlined />} type="primary" onClick={() => handleOpenModal()}>
+                    Выписать путевой лист
+                  </Button>
+                </>
               )}
             </Space>
           </Col>
@@ -281,12 +350,16 @@ export const WaybillsPage: React.FC = () => {
       </Card>
 
       <Card>
+        <div style={{ marginBottom: 12 }}>
+          <Text strong>Всего путевых листов в выборке: {waybills.length}</Text>
+        </div>
         <Table
           dataSource={waybills}
           columns={columns}
           rowKey="id"
           loading={loading}
-          pagination={{ pageSize: 20 }}
+          scroll={{ x: 'max-content' }}
+          pagination={{ pageSize: 20, showSizeChanger: true }}
         />
       </Card>
 
@@ -296,6 +369,7 @@ export const WaybillsPage: React.FC = () => {
         open={isModalOpen}
         onCancel={() => setIsModalOpen(false)}
         onOk={() => form.submit()}
+        confirmLoading={saving}
         okText="Сохранить"
         cancelText="Отмена"
         width={650}
@@ -309,7 +383,7 @@ export const WaybillsPage: React.FC = () => {
             </Col>
             <Col span={12}>
               <Form.Item name="period_month" label="Месяц учета">
-                <Input placeholder="2026-10" />
+                <DatePicker picker="month" format="MM.YYYY" allowClear placeholder="Выберите месяц" style={{ width: '100%' }} />
               </Form.Item>
             </Col>
           </Row>
@@ -317,24 +391,31 @@ export const WaybillsPage: React.FC = () => {
           <Row gutter={16}>
             <Col span={12}>
               <Form.Item name="vehicle_id" label="Автомобиль" rules={[{ required: true, message: 'Выберите автомобиль' }]}>
-                <Select showSearch placeholder="Выберите ТС" optionFilterProp="children" onChange={handleVehicleSelect}>
-                  {vehicles.map((v) => (
-                    <Option key={v.id} value={v.id}>
-                      {v.plate_display} ({v.brand_model}) - пробег: {v.current_mileage} км
-                    </Option>
-                  ))}
-                </Select>
+                <Select
+                  showSearch
+                  allowClear
+                  placeholder="Выберите автомобиль"
+                  optionFilterProp="label"
+                  onChange={handleVehicleSelect}
+                  options={vehicles.map((v) => ({
+                    value: v.id,
+                    label: `${v.plate_display} (${v.brand_model}) - пробег: ${v.current_mileage} км`,
+                  }))}
+                />
               </Form.Item>
             </Col>
             <Col span={12}>
               <Form.Item name="driver_id" label="Водитель" rules={[{ required: true, message: 'Выберите водителя' }]}>
-                <Select showSearch placeholder="Выберите водителя" optionFilterProp="children">
-                  {drivers.map((d) => (
-                    <Option key={d.id} value={d.id}>
-                      {d.full_name} ({d.position})
-                    </Option>
-                  ))}
-                </Select>
+                <Select
+                  showSearch
+                  allowClear
+                  placeholder="Выберите водителя"
+                  optionFilterProp="label"
+                  options={drivers.map((d) => ({
+                    value: d.id,
+                    label: `${d.full_name} (${d.position})`,
+                  }))}
+                />
               </Form.Item>
             </Col>
           </Row>
@@ -355,17 +436,31 @@ export const WaybillsPage: React.FC = () => {
           <Row gutter={16}>
             <Col span={8}>
               <Form.Item name="start_odometer" label="Спидометр выезд (км)">
-                <Input type="number" />
+                <InputNumber min={0} style={{ width: '100%' }} />
               </Form.Item>
             </Col>
             <Col span={8}>
-              <Form.Item name="end_odometer" label="Спидометр возврат (км)">
-                <Input type="number" placeholder="При возврате" />
+              <Form.Item
+                name="end_odometer"
+                label="Спидометр возврат (км)"
+                rules={[
+                  ({ getFieldValue }) => ({
+                    validator(_, value) {
+                      const start = Number(getFieldValue('start_odometer') || 0);
+                      if (!value || Number(value) === 0 || Number(value) >= start) {
+                        return Promise.resolve();
+                      }
+                      return Promise.reject(new Error('Не может быть меньше выезда'));
+                    },
+                  }),
+                ]}
+              >
+                <InputNumber min={0} placeholder="При возврате" style={{ width: '100%' }} />
               </Form.Item>
             </Col>
             <Col span={8}>
-              <Form.Item name="status" label="Статус">
-                <Select>
+              <Form.Item name="status" label="Статус" rules={[{ required: true, message: 'Выберите статус' }]}>
+                <Select placeholder="Выберите статус">
                   <Option value="ISSUED">На руках</Option>
                   <Option value="RETURNED">Сдан</Option>
                   <Option value="OVERDUE">Просрочен</Option>
@@ -375,11 +470,27 @@ export const WaybillsPage: React.FC = () => {
             </Col>
           </Row>
 
+          {!editingWaybill && (
+            <Form.Item name="sync_assignment" valuePropName="checked" style={{ marginBottom: 8 }}>
+              <Checkbox>Также зафиксировать водителя в журнале «Пересадки»</Checkbox>
+            </Form.Item>
+          )}
+
           <Form.Item name="notes" label="Примечания">
             <Input.TextArea rows={2} placeholder="Причины задержки, отметки..." />
           </Form.Item>
         </Form>
       </Modal>
+
+      <ExcelImportModal
+        open={isImportOpen}
+        entity="waybills"
+        onClose={() => setIsImportOpen(false)}
+        onSuccess={() => {
+          loadData();
+          loadReferences();
+        }}
+      />
     </div>
   );
 };

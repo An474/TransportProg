@@ -1,20 +1,21 @@
-import React, { useEffect, useState } from 'react';
-import { Row, Col, Card, Statistic, Table, Tag, Typography, Button, Space, Spin, Alert } from 'antd';
+import React, { useEffect, useState, useCallback } from 'react';
+import { Row, Col, Card, Statistic, Table, Tag, Typography, Button, Space, Spin, Alert, message } from 'antd';
 import {
   CarOutlined,
-  CheckCircleOutlined,
-  ToolOutlined,
   WarningOutlined,
   SafetyCertificateOutlined,
   DollarOutlined,
-  TeamOutlined,
   FileTextOutlined,
   SwapOutlined,
-  DownloadOutlined
+  DownloadOutlined,
+  ReloadOutlined,
+  TeamOutlined
 } from '@ant-design/icons';
 import { useNavigate } from 'react-router-dom';
 import { apiClient } from '../api/client';
 import { DashboardStats, Vehicle, Fine } from '../types';
+import { useAuth } from '../context/AuthContext';
+import { formatDate } from '../utils/formatters';
 
 const { Title, Text } = Typography;
 
@@ -23,20 +24,26 @@ export const DashboardPage: React.FC = () => {
   const [urgentVehicles, setUrgentVehicles] = useState<Vehicle[]>([]);
   const [unpaidFines, setUnpaidFines] = useState<Fine[]>([]);
   const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [exporting, setExporting] = useState(false);
   const navigate = useNavigate();
+  const { hasRole } = useAuth();
 
   const handleExport = async () => {
     setExporting(true);
     try {
       await apiClient.downloadFile('/reports/export/vehicles', `Vehicles_Registry.xlsx`);
+      message.success('Реестр автопарка выгружен');
+    } catch {
+      message.error('Не удалось выгрузить реестр автопарка');
     } finally {
       setExporting(false);
     }
   };
 
-  const loadData = async () => {
+  const loadData = useCallback(async () => {
     setLoading(true);
+    setLoadError(null);
     try {
       const [dashStats, vehiclesData, finesData] = await Promise.all([
         apiClient.getDashboardStats(),
@@ -45,46 +52,78 @@ export const DashboardPage: React.FC = () => {
       ]);
       setStats(dashStats);
 
-      // Filter critical vehicles (expired or expiring in <= 15 days)
-      const urgent = vehiclesData.filter(
-        v => v.insurance_state === 'EXPIRED' || v.inspection_state === 'EXPIRED' ||
-             (v.days_to_insurance !== undefined && v.days_to_insurance <= 15) ||
-             (v.days_to_inspection !== undefined && v.days_to_inspection <= 15)
-      ).slice(0, 8);
+      // Filter & sort critical vehicles strictly where numeric days <= 15 (ignore null/unset dates)
+      const minDays = (v: Vehicle) => {
+        const vals = [v.days_to_insurance, v.days_to_inspection].filter((d): d is number => typeof d === 'number');
+        return vals.length > 0 ? Math.min(...vals) : 99999;
+      };
+      const urgent = vehiclesData
+        .filter((v) =>
+          v.insurance_state === 'EXPIRED' ||
+          v.inspection_state === 'EXPIRED' ||
+          (typeof v.days_to_insurance === 'number' && v.days_to_insurance <= 15) ||
+          (typeof v.days_to_inspection === 'number' && v.days_to_inspection <= 15)
+        )
+        .sort((a, b) => minDays(a) - minDays(b))
+        .slice(0, 8);
       setUrgentVehicles(urgent);
 
-      // Top unpaid / refused fines
-      const criticalFines = finesData.filter(
-        f => f.status === 'REFUSED' || f.status === 'NOTIFIED' || f.status === 'NEW'
-      ).slice(0, 8);
+      // Top unpaid / refused fines (exclude not-our-car)
+      const criticalFines = finesData
+        .filter((f) => !f.is_not_our_car && ['REFUSED', 'NOTIFIED', 'NEW', 'DISPUTED'].includes(f.status))
+        .slice(0, 8);
       setUnpaidFines(criticalFines);
-
-    } catch (err) {
-      console.error(err);
+    } catch {
+      setLoadError('Не удалось загрузить сводные данные дашборда. Проверьте подключение к серверу.');
     } finally {
       setLoading(false);
     }
-  };
+  }, []);
 
   useEffect(() => {
     loadData();
-  }, []);
+  }, [loadData]);
 
-  if (loading || !stats) {
+  if (loading && !stats) {
     return <div style={{ textAlign: 'center', padding: 80 }}><Spin size="large" /></div>;
+  }
+
+  if (loadError || !stats) {
+    return (
+      <div style={{ padding: 24 }}>
+        <Alert
+          type="error"
+          showIcon
+          title="Ошибка загрузки панели управления"
+          description={loadError || 'Данные недоступны'}
+          action={
+            <Button icon={<ReloadOutlined />} type="primary" onClick={loadData}>
+              Повторить
+            </Button>
+          }
+        />
+      </div>
+    );
   }
 
   return (
     <div>
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 20 }}>
+      <div className="page-header-bar" style={{ marginBottom: 20 }}>
         <div>
           <Title level={3} style={{ margin: 0 }}>Панель управления автопарком</Title>
           <Text type="secondary">Оперативная сводка на текущую дату</Text>
         </div>
-        <Space>
-          <Button icon={<FileTextOutlined />} onClick={() => navigate('/waybills')}>Выписать путевой</Button>
-          <Button icon={<SwapOutlined />} onClick={() => navigate('/assignments')}>Оформить пересадку</Button>
-          <Button icon={<WarningOutlined />} danger onClick={() => navigate('/fines')}>Внести штраф</Button>
+        <Space wrap>
+          {hasRole(['admin', 'dispatcher']) && (
+            <>
+              <Button icon={<FileTextOutlined />} onClick={() => navigate('/waybills')}>Выписать путевой</Button>
+              <Button icon={<SwapOutlined />} onClick={() => navigate('/assignments')}>Оформить пересадку</Button>
+              <Button icon={<WarningOutlined />} danger onClick={() => navigate('/fines')}>Внести штраф</Button>
+            </>
+          )}
+          <Button icon={<ReloadOutlined />} loading={loading} onClick={loadData}>
+            Обновить
+          </Button>
           <Button icon={<DownloadOutlined />} type="primary" loading={exporting} onClick={handleExport}>
             Экспорт в Excel
           </Button>
@@ -102,7 +141,7 @@ export const DashboardPage: React.FC = () => {
               suffix={<Text type="secondary" style={{ fontSize: 13 }}>ед.</Text>}
             />
             <div style={{ marginTop: 8, fontSize: 12, color: '#8c8c8c' }}>
-              В строю: <span style={{ color: '#52c41a', fontWeight: 600 }}>{stats.active_vehicles}</span> | В ремонте: <span style={{ color: '#fa8c16', fontWeight: 600 }}>{stats.repair_vehicles}</span>
+              В строю: <span style={{ color: '#52c41a', fontWeight: 600 }}>{stats.active_vehicles}</span> | Ремонт: <span style={{ color: '#fa8c16', fontWeight: 600 }}>{stats.repair_vehicles}</span> | Резерв: <span style={{ color: '#1677ff', fontWeight: 600 }}>{stats.reserve_vehicles}</span>
             </div>
           </Card>
         </Col>
@@ -112,7 +151,7 @@ export const DashboardPage: React.FC = () => {
             <Statistic
               title="Просрочен техосмотр"
               value={stats.inspection_expired}
-              valueStyle={{ color: '#cf1322' }}
+              styles={{ content: { color: '#cf1322' } }}
               prefix={<WarningOutlined style={{ color: '#f5222d' }} />}
               suffix={<Text type="secondary" style={{ fontSize: 13 }}>авто</Text>}
             />
@@ -127,7 +166,7 @@ export const DashboardPage: React.FC = () => {
             <Statistic
               title="Просрочена страховка"
               value={stats.insurance_expired}
-              valueStyle={{ color: '#d46b08' }}
+              styles={{ content: { color: '#d46b08' } }}
               prefix={<SafetyCertificateOutlined style={{ color: '#fa8c16' }} />}
               suffix={<Text type="secondary" style={{ fontSize: 13 }}>авто</Text>}
             />
@@ -138,16 +177,16 @@ export const DashboardPage: React.FC = () => {
         </Col>
 
         <Col xs={24} sm={12} lg={6}>
-          <Card hoverable onClick={() => navigate('/fines?status=REFUSED')} style={{ borderLeft: '4px solid #722ed1' }}>
+          <Card hoverable onClick={() => navigate('/fines?unpaid=true')} style={{ borderLeft: '4px solid #722ed1' }}>
             <Statistic
               title="Неоплаченные штрафы"
               value={stats.unpaid_fines}
-              valueStyle={{ color: stats.unpaid_fines > 0 ? '#cf1322' : '#52c41a' }}
+              styles={{ content: { color: stats.unpaid_fines > 0 ? '#cf1322' : '#52c41a' } }}
               prefix={<DollarOutlined style={{ color: '#722ed1' }} />}
               suffix={<Text type="secondary" style={{ fontSize: 13 }}>протоколов</Text>}
             />
             <div style={{ marginTop: 8, fontSize: 12, color: '#8c8c8c' }}>
-              Всего зарегистрировано: <b>{stats.total_fines}</b>
+              <TeamOutlined /> Водителей: <b>{stats.active_drivers}</b> | ПЛ на руках: <b>{stats.active_waybills}</b>
             </div>
           </Card>
         </Col>
@@ -170,6 +209,18 @@ export const DashboardPage: React.FC = () => {
               rowKey="id"
               pagination={false}
               size="small"
+              scroll={{ x: 'max-content' }}
+              rowClassName={() => 'clickable-row'}
+              onRow={(r) => ({
+                onClick: () =>
+                  navigate(
+                    r.inspection_state === 'EXPIRED'
+                      ? '/vehicles?inspection_state=EXPIRED'
+                      : r.insurance_state === 'EXPIRED'
+                        ? '/vehicles?insurance_state=EXPIRED'
+                        : '/vehicles'
+                  ),
+              })}
               columns={[
                 {
                   title: 'Гос. номер',
@@ -183,16 +234,16 @@ export const DashboardPage: React.FC = () => {
                 {
                   title: 'Водитель',
                   dataIndex: 'current_driver_name',
-                  render: (t, r) => t || <Text type="secondary">Не назначен</Text>,
+                  render: (t) => t || <Text type="secondary">Не назначен</Text>,
                 },
                 {
                   title: 'Техосмотр',
                   dataIndex: 'inspection_expiry',
                   render: (val, r) => {
                     if (!val) return <Tag>Нет данных</Tag>;
-                    if (r.inspection_state === 'EXPIRED') return <Tag color="error">Просрочен ({r.days_to_inspection} дн)</Tag>;
-                    if (r.inspection_state === 'WARNING') return <Tag color="warning">{r.days_to_inspection} дн</Tag>;
-                    return <Tag color="success">до {val}</Tag>;
+                    if (r.inspection_state === 'EXPIRED') return <Tag color="error">Просрочен на {Math.abs(r.days_to_inspection || 0)} дн.</Tag>;
+                    if (r.inspection_state === 'WARNING') return <Tag color="warning">{r.days_to_inspection} дн.</Tag>;
+                    return <Tag color="success">до {formatDate(val)}</Tag>;
                   }
                 },
                 {
@@ -200,9 +251,9 @@ export const DashboardPage: React.FC = () => {
                   dataIndex: 'insurance_expiry',
                   render: (val, r) => {
                     if (!val) return <Tag>Нет данных</Tag>;
-                    if (r.insurance_state === 'EXPIRED') return <Tag color="error">Просрочена ({r.days_to_insurance} дн)</Tag>;
-                    if (r.insurance_state === 'WARNING') return <Tag color="warning">{r.days_to_insurance} дн</Tag>;
-                    return <Tag color="success">до {val}</Tag>;
+                    if (r.insurance_state === 'EXPIRED') return <Tag color="error">Просрочена на {Math.abs(r.days_to_insurance || 0)} дн.</Tag>;
+                    if (r.insurance_state === 'WARNING') return <Tag color="warning">{r.days_to_insurance} дн.</Tag>;
+                    return <Tag color="success">до {formatDate(val)}</Tag>;
                   }
                 },
               ]}
@@ -225,6 +276,11 @@ export const DashboardPage: React.FC = () => {
               rowKey="id"
               pagination={false}
               size="small"
+              scroll={{ x: 'max-content' }}
+              rowClassName={() => 'clickable-row'}
+              onRow={(r) => ({
+                onClick: () => navigate(`/fines?status=${r.status}`),
+              })}
               columns={[
                 {
                   title: 'Гос. номер',

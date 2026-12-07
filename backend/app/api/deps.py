@@ -1,5 +1,6 @@
 import json
-from typing import Generator, Optional, List
+import logging
+from typing import Optional, List
 from fastapi import Depends, HTTPException, status, Query
 from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
 from sqlalchemy.orm import Session
@@ -8,6 +9,7 @@ from app.core.database import get_db
 from app.core.security import decode_access_token
 from app.models.models import User, AuditLog
 
+logger = logging.getLogger(__name__)
 security = HTTPBearer(auto_error=False)
 
 def get_current_user(
@@ -67,5 +69,6 @@ def record_audit(
         )
         db.add(log)
         db.commit()
-    except Exception as e:
-        print(f"Error recording audit log: {e}")
+    except Exception:
+        db.rollback()
+        logger.exception("Error recording audit log for %s(%s)", entity_name, entity_id)

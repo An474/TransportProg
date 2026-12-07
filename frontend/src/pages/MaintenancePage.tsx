@@ -1,24 +1,27 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useState, useCallback } from 'react';
 import {
   Table, Card, Button, Input, Select, Tag, Space, Modal, Form,
-  Row, Col, DatePicker, message, Typography, Tooltip, Popconfirm
+  Row, Col, DatePicker, message, Typography, Tooltip, Popconfirm, InputNumber
 } from 'antd';
 import {
-  ToolOutlined, PlusOutlined, SearchOutlined, CheckCircleOutlined, CarOutlined
+  PlusOutlined, SearchOutlined, EditOutlined, CheckCircleOutlined, CarOutlined, DownloadOutlined, UploadOutlined, DeleteOutlined
 } from '@ant-design/icons';
 import dayjs from 'dayjs';
 import { apiClient } from '../api/client';
-import { MaintenanceRecord, Vehicle, Driver } from '../types';
+import { MaintenanceRecord, Vehicle } from '../types';
 import { useAuth } from '../context/AuthContext';
+import { ExcelImportModal } from '../components/ExcelImportModal';
+import { formatCurrency, formatNumber } from '../utils/formatters';
 
-const { Title, Text } = Typography;
+const { Text } = Typography;
 const { Option } = Select;
 
 export const MaintenancePage: React.FC = () => {
   const [records, setRecords] = useState<MaintenanceRecord[]>([]);
   const [vehicles, setVehicles] = useState<Vehicle[]>([]);
-  const [drivers, setDrivers] = useState<Driver[]>([]);
   const [loading, setLoading] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [exporting, setExporting] = useState(false);
 
   // Filters
   const [searchQuery, setSearchQuery] = useState('');
@@ -27,42 +30,78 @@ export const MaintenancePage: React.FC = () => {
 
   // Modal
   const [isModalOpen, setIsModalOpen] = useState(false);
+  const [isImportOpen, setIsImportOpen] = useState(false);
   const [editingRecord, setEditingRecord] = useState<MaintenanceRecord | null>(null);
 
   const [form] = Form.useForm();
   const { hasRole } = useAuth();
 
-  const loadData = async () => {
+  const loadReferences = useCallback(async () => {
+    try {
+      const vList = await apiClient.getVehicles();
+      setVehicles(vList);
+    } catch {
+      message.error('Ошибка загрузки списка автомобилей');
+    }
+  }, []);
+
+  const loadData = useCallback(async () => {
     setLoading(true);
     try {
-      const [mList, vList, dList] = await Promise.all([
-        apiClient.getMaintenance({
-          query: searchQuery,
-          service_type: selectedType,
-          status: selectedStatus,
-        }),
-        apiClient.getVehicles(),
-        apiClient.getDrivers(),
-      ]);
+      const mList = await apiClient.getMaintenance({
+        query: searchQuery,
+        service_type: selectedType,
+        status: selectedStatus,
+      });
       setRecords(mList);
-      setVehicles(vList);
-      setDrivers(dList);
     } catch {
       message.error('Ошибка загрузки записей ТО и ремонтов');
     } finally {
       setLoading(false);
     }
-  };
+  }, [searchQuery, selectedType, selectedStatus]);
 
   useEffect(() => {
-    loadData();
-  }, [selectedType, selectedStatus]);
+    loadReferences();
+  }, [loadReferences]);
 
-  const handleSearch = () => {
-    loadData();
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      loadData();
+    }, searchQuery ? 300 : 0);
+    return () => clearTimeout(timer);
+  }, [loadData, searchQuery]);
+
+  const hasActiveFilters = Boolean(searchQuery || selectedType || selectedStatus);
+
+  const handleResetFilters = () => {
+    setSearchQuery('');
+    setSelectedType(undefined);
+    setSelectedStatus(undefined);
+  };
+
+  const handleExport = async () => {
+    setExporting(true);
+    try {
+      await apiClient.downloadFile(
+        '/reports/export/maintenance',
+        `Maintenance_Registry_${dayjs().format('YYYYMMDD')}.xlsx`,
+        {
+          query: searchQuery,
+          service_type: selectedType,
+          status: selectedStatus,
+        }
+      );
+      message.success('Реестр ТО и ремонтов успешно выгружен в Excel');
+    } catch {
+      message.error('Ошибка выгрузки файла');
+    } finally {
+      setExporting(false);
+    }
   };
 
   const handleOpenModal = (r?: MaintenanceRecord) => {
+    form.resetFields();
     if (r) {
       setEditingRecord(r);
       form.setFieldsValue({
@@ -73,7 +112,6 @@ export const MaintenancePage: React.FC = () => {
       });
     } else {
       setEditingRecord(null);
-      form.resetFields();
       form.setFieldsValue({
         request_date: dayjs(),
         service_type: 'SCHEDULED_TO',
@@ -84,7 +122,15 @@ export const MaintenancePage: React.FC = () => {
     setIsModalOpen(true);
   };
 
+  const handleVehicleSelect = (vId: number) => {
+    const v = vehicles.find((item) => item.id === vId);
+    if (v && !editingRecord && v.current_mileage > 0) {
+      form.setFieldsValue({ mileage_at_service: v.current_mileage });
+    }
+  };
+
   const handleSave = async (values: any) => {
+    setSaving(true);
     try {
       const payload = {
         ...values,
@@ -104,6 +150,8 @@ export const MaintenancePage: React.FC = () => {
       loadData();
     } catch (err: any) {
       message.error(err.response?.data?.detail || 'Ошибка сохранения');
+    } finally {
+      setSaving(false);
     }
   };
 
@@ -115,8 +163,18 @@ export const MaintenancePage: React.FC = () => {
       });
       message.success('Ремонт завершен, статус автомобиля восстановлен');
       loadData();
-    } catch {
-      message.error('Ошибка');
+    } catch (err: any) {
+      message.error(err.response?.data?.detail || 'Ошибка завершения записи ТО');
+    }
+  };
+
+  const handleDelete = async (id: number) => {
+    try {
+      await apiClient.deleteMaintenance(id);
+      message.success('Запись ТО/ремонта удалена');
+      loadData();
+    } catch (err: any) {
+      message.error(err.response?.data?.detail || 'Ошибка удаления');
     }
   };
 
@@ -168,13 +226,25 @@ export const MaintenancePage: React.FC = () => {
       title: 'Пробег (км)',
       dataIndex: 'mileage_at_service',
       key: 'mileage_at_service',
-      render: (m: number) => m > 0 ? `${m.toLocaleString()} км` : <Text type="secondary">—</Text>,
+      render: (m: number) => m > 0 ? `${formatNumber(m)} км` : <Text type="secondary">—</Text>,
     },
     {
       title: 'Подрядчик / СТО',
       dataIndex: 'contractor',
       key: 'contractor',
       render: (c: string) => c || <Text type="secondary">—</Text>,
+    },
+    {
+      title: 'Документ',
+      dataIndex: 'document_number',
+      key: 'document_number',
+      render: (doc: string) => doc ? <Tag>{doc}</Tag> : <Text type="secondary">—</Text>,
+    },
+    {
+      title: 'Стоимость',
+      dataIndex: 'cost',
+      key: 'cost',
+      render: (cost: number) => cost > 0 ? <Text strong>{formatCurrency(cost)}</Text> : <Text type="secondary">—</Text>,
     },
     {
       title: 'Статус',
@@ -199,13 +269,34 @@ export const MaintenancePage: React.FC = () => {
         <Space size="small">
           {hasRole(['admin', 'dispatcher']) && (
             <>
-              <Button size="small" onClick={() => handleOpenModal(r)}>Ред.</Button>
-              {r.status !== 'COMPLETED' && (
-                <Button size="small" type="primary" onClick={() => handleComplete(r)}>
-                  Готово
-                </Button>
+              <Tooltip title="Редактировать">
+                <Button size="small" icon={<EditOutlined />} onClick={() => handleOpenModal(r)} />
+              </Tooltip>
+              {r.status !== 'COMPLETED' && r.status !== 'CANCELLED' && (
+                <Popconfirm
+                  title="Завершить ремонт и вернуть авто в строй?"
+                  onConfirm={() => handleComplete(r)}
+                  okText="Да"
+                  cancelText="Нет"
+                >
+                  <Button size="small" type="primary" icon={<CheckCircleOutlined />}>
+                    Готово
+                  </Button>
+                </Popconfirm>
               )}
             </>
+          )}
+          {hasRole(['admin']) && (
+            <Popconfirm
+              title="Удалить запись ТО/ремонта?"
+              onConfirm={() => handleDelete(r.id)}
+              okText="Удалить"
+              cancelText="Отмена"
+            >
+              <Tooltip title="Удалить">
+                <Button size="small" danger icon={<DeleteOutlined />} />
+              </Tooltip>
+            </Popconfirm>
           )}
         </Space>
       ),
@@ -222,7 +313,7 @@ export const MaintenancePage: React.FC = () => {
               prefix={<SearchOutlined />}
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              onPressEnter={handleSearch}
+              onPressEnter={loadData}
               allowClear
             />
           </Col>
@@ -240,6 +331,7 @@ export const MaintenancePage: React.FC = () => {
               <Option value="WINDSHIELD">Замена лобового</Option>
               <Option value="WHEEL_ALIGNMENT">Геометрия</Option>
               <Option value="BODY_DAMAGE">Кузовной дефект</Option>
+              <Option value="OTHER">Прочее</Option>
             </Select>
           </Col>
           <Col xs={12} sm={6} md={4}>
@@ -254,15 +346,26 @@ export const MaintenancePage: React.FC = () => {
               <Option value="SCHEDULED">Записан</Option>
               <Option value="IN_PROGRESS">В ремонте</Option>
               <Option value="COMPLETED">Завершено</Option>
+              <Option value="CANCELLED">Отменено</Option>
             </Select>
           </Col>
-          <Col xs={24} sm={8} md={7} style={{ textAlign: 'right' }}>
-            <Space>
-              <Button onClick={handleSearch} type="primary">Применить</Button>
+          <Col xs={24} sm={24} md={7} style={{ textAlign: 'right' }}>
+            <Space wrap>
+              {hasActiveFilters && (
+                <Button onClick={handleResetFilters}>Сбросить</Button>
+              )}
+              <Button icon={<DownloadOutlined />} loading={exporting} onClick={handleExport}>
+                Выгрузить в Excel
+              </Button>
               {hasRole(['admin', 'dispatcher']) && (
-                <Button icon={<PlusOutlined />} type="primary" onClick={() => handleOpenModal()}>
-                  Заявка на ТО / Ремонт
-                </Button>
+                <>
+                  <Button icon={<UploadOutlined />} onClick={() => setIsImportOpen(true)}>
+                    Импорт Excel
+                  </Button>
+                  <Button icon={<PlusOutlined />} type="primary" onClick={() => handleOpenModal()}>
+                    Заявка на ТО / Ремонт
+                  </Button>
+                </>
               )}
             </Space>
           </Col>
@@ -270,12 +373,19 @@ export const MaintenancePage: React.FC = () => {
       </Card>
 
       <Card>
+        <div style={{ marginBottom: 12, display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
+          <Text strong>Записей в выборке: {records.length}</Text>
+          <Text type="secondary">
+            Общая сумма по выборке: <b>{formatCurrency(records.reduce((acc, r) => acc + (r.cost || 0), 0))}</b>
+          </Text>
+        </div>
         <Table
           dataSource={records}
           columns={columns}
           rowKey="id"
           loading={loading}
-          pagination={{ pageSize: 20 }}
+          scroll={{ x: 'max-content' }}
+          pagination={{ pageSize: 20, showSizeChanger: true }}
         />
       </Card>
 
@@ -285,6 +395,7 @@ export const MaintenancePage: React.FC = () => {
         open={isModalOpen}
         onCancel={() => setIsModalOpen(false)}
         onOk={() => form.submit()}
+        confirmLoading={saving}
         okText="Сохранить"
         cancelText="Отмена"
         width={650}
@@ -293,7 +404,7 @@ export const MaintenancePage: React.FC = () => {
           <Row gutter={16}>
             <Col span={12}>
               <Form.Item name="vehicle_id" label="Автомобиль" rules={[{ required: true, message: 'Выберите автомобиль' }]}>
-                <Select showSearch placeholder="Выберите ТС" optionFilterProp="children">
+                <Select showSearch allowClear placeholder="Выберите ТС" optionFilterProp="children" onChange={handleVehicleSelect}>
                   {vehicles.map((v) => (
                     <Option key={v.id} value={v.id}>
                       {v.plate_display} ({v.brand_model})
@@ -337,7 +448,7 @@ export const MaintenancePage: React.FC = () => {
           <Row gutter={16}>
             <Col span={8}>
               <Form.Item name="mileage_at_service" label="Пробег ТС (км)">
-                <Input type="number" placeholder="27317" />
+                <InputNumber min={0} placeholder="27317" style={{ width: '100%' }} />
               </Form.Item>
             </Col>
             <Col span={8}>
@@ -352,6 +463,7 @@ export const MaintenancePage: React.FC = () => {
                   <Option value="SCHEDULED">Записан</Option>
                   <Option value="IN_PROGRESS">В ремонте</Option>
                   <Option value="COMPLETED">Завершено</Option>
+                  <Option value="CANCELLED">Отменено</Option>
                 </Select>
               </Form.Item>
             </Col>
@@ -365,7 +477,7 @@ export const MaintenancePage: React.FC = () => {
             </Col>
             <Col span={12}>
               <Form.Item name="cost" label="Стоимость работ (₸)">
-                <Input type="number" placeholder="0" />
+                <InputNumber min={0} placeholder="0" style={{ width: '100%' }} />
               </Form.Item>
             </Col>
           </Row>
@@ -375,6 +487,13 @@ export const MaintenancePage: React.FC = () => {
           </Form.Item>
         </Form>
       </Modal>
+
+      <ExcelImportModal
+        open={isImportOpen}
+        entity="maintenance"
+        onClose={() => setIsImportOpen(false)}
+        onSuccess={loadData}
+      />
     </div>
   );
 };

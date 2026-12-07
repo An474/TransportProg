@@ -50,24 +50,27 @@ class Vehicle(Base):
     brand_model = Column(String(100), nullable=False)                         # e.g. "DFSK C 35"
     fuel_type = Column(String(20), default="АИ-92")                            # АИ-92, АИ-95, ДТ, Электро
     
-    company_id = Column(Integer, ForeignKey("companies.id"), nullable=True)
-    department_id = Column(Integer, ForeignKey("departments.id"), nullable=True)
+    company_id = Column(Integer, ForeignKey("companies.id"), nullable=True, index=True)
+    department_id = Column(Integer, ForeignKey("departments.id"), nullable=True, index=True)
     
     vin = Column(String(50), nullable=True)
     tech_passport_number = Column(String(50), nullable=True)
     tech_passport_date = Column(Date, nullable=True)
+    tech_passport_url = Column(String(500), nullable=True)
     color = Column(String(50), nullable=True)
     fuel_card_number = Column(String(50), nullable=True)
     lease_contract = Column(String(100), nullable=True)
     
     insurance_expiry = Column(Date, nullable=True)
+    insurance_url = Column(String(500), nullable=True)
     inspection_expiry = Column(Date, nullable=True)
+    inspection_url = Column(String(500), nullable=True)
     inspection_interval_months = Column(Integer, default=12) # 6 months for buses/commercial
     
     has_gps = Column(Boolean, default=False)
     has_branding = Column(Boolean, default=False)
     
-    status = Column(String(30), default="ACTIVE") # ACTIVE, REPAIR, WRITE_OFF, RESERVE, SOLD
+    status = Column(String(30), default="ACTIVE", index=True) # ACTIVE, REPAIR, WRITE_OFF, RESERVE, SOLD
     current_mileage = Column(Integer, default=0)
     location_notes = Column(String(255), nullable=True) # e.g. "Шымкент Акт №1", "Иссык"
     notes = Column(Text, nullable=True)
@@ -90,9 +93,11 @@ class Driver(Base):
     full_name = Column(String(150), index=True, nullable=False)
     phone = Column(String(50), nullable=True)
     position = Column(String(100), default="Водитель") # Бригадир, Инсталлятор, Сварщик, Монтажник etc.
-    department_id = Column(Integer, ForeignKey("departments.id"), nullable=True)
+    department_id = Column(Integer, ForeignKey("departments.id"), nullable=True, index=True)
     
-    status = Column(String(30), default="ACTIVE") # ACTIVE, VACATION, SICK_LEAVE, DISMISSED, SUSPENDED
+    status = Column(String(30), default="ACTIVE", index=True) # ACTIVE, VACATION, SICK_LEAVE, DISMISSED, SUSPENDED
+    driving_contract_number = Column(String(100), nullable=True)
+    driving_contract_url = Column(String(500), nullable=True)
     notes = Column(Text, nullable=True)
     
     created_at = Column(DateTime, default=datetime.utcnow)
@@ -107,14 +112,14 @@ class DriverAssignment(Base):
     __tablename__ = "driver_assignments"
 
     id = Column(Integer, primary_key=True, index=True)
-    vehicle_id = Column(Integer, ForeignKey("vehicles.id"), nullable=False)
-    driver_id = Column(Integer, ForeignKey("drivers.id"), nullable=False)
+    vehicle_id = Column(Integer, ForeignKey("vehicles.id"), nullable=False, index=True)
+    driver_id = Column(Integer, ForeignKey("drivers.id"), nullable=False, index=True)
     
     start_date = Column(Date, nullable=False, default=date.today)
     end_date = Column(Date, nullable=True)
     assignment_type = Column(String(30), default="PRIMARY") # PRIMARY, TEMPORARY, SHIFT
     reason = Column(String(200), nullable=True) # Отпуск, ремонт, замена, перегон
-    is_active = Column(Boolean, default=True)
+    is_active = Column(Boolean, default=True, index=True)
     notes = Column(Text, nullable=True)
     created_at = Column(DateTime, default=datetime.utcnow)
 
@@ -126,8 +131,8 @@ class Waybill(Base):
 
     id = Column(Integer, primary_key=True, index=True)
     waybill_number = Column(String(50), index=True, nullable=False)
-    vehicle_id = Column(Integer, ForeignKey("vehicles.id"), nullable=False)
-    driver_id = Column(Integer, ForeignKey("drivers.id"), nullable=False)
+    vehicle_id = Column(Integer, ForeignKey("vehicles.id"), nullable=False, index=True)
+    driver_id = Column(Integer, ForeignKey("drivers.id"), nullable=False, index=True)
     
     period_month = Column(String(20), nullable=True) # e.g. "2026-06", "2026-07"
     issue_date = Column(Date, nullable=False, default=date.today)
@@ -139,7 +144,7 @@ class Waybill(Base):
     
     is_lost = Column(Boolean, default=False)
     weekly_returns = Column(String(255), default='{"w1":false,"w2":false,"w3":false,"w4":false}') # JSON status
-    status = Column(String(30), default="ISSUED") # ISSUED, RETURNED, OVERDUE, LOST
+    status = Column(String(30), default="ISSUED", index=True) # ISSUED, RETURNED, OVERDUE, LOST
     notes = Column(Text, nullable=True)
     
     created_at = Column(DateTime, default=datetime.utcnow)
@@ -152,17 +157,17 @@ class Fine(Base):
     __tablename__ = "fines"
 
     id = Column(Integer, primary_key=True, index=True)
-    vehicle_id = Column(Integer, ForeignKey("vehicles.id"), nullable=False)
-    driver_id = Column(Integer, ForeignKey("drivers.id"), nullable=True)
+    vehicle_id = Column(Integer, ForeignKey("vehicles.id"), nullable=False, index=True)
+    driver_id = Column(Integer, ForeignKey("drivers.id"), nullable=True, index=True)
     
     notice_number = Column(String(100), index=True, nullable=False) # № постановления / протокола
-    violation_date = Column(Date, nullable=True)
+    violation_date = Column(Date, nullable=True, index=True)
     accounting_date = Column(Date, nullable=True)                  # Дата получения от бухгалтерии
     driver_notified_date = Column(Date, nullable=True)             # Дата оповещения водителя
     payment_date = Column(Date, nullable=True)                     # Дата фактической оплаты
     amount = Column(Float, default=0.0)
     
-    status = Column(String(30), default="NEW") # NEW, NOTIFIED, PAID, REFUSED, DISPUTED
+    status = Column(String(30), default="NEW", index=True) # NEW, NOTIFIED, PAID, REFUSED, DISPUTED
     is_not_our_car = Column(Boolean, default=False)
     in_official_memo = Column(Boolean, default=False)              # Включен в служебку СБ
     notes = Column(Text, nullable=True)
@@ -177,8 +182,8 @@ class MaintenanceRecord(Base):
     __tablename__ = "maintenance_records"
 
     id = Column(Integer, primary_key=True, index=True)
-    vehicle_id = Column(Integer, ForeignKey("vehicles.id"), nullable=False)
-    driver_id = Column(Integer, ForeignKey("drivers.id"), nullable=True)
+    vehicle_id = Column(Integer, ForeignKey("vehicles.id"), nullable=False, index=True)
+    driver_id = Column(Integer, ForeignKey("drivers.id"), nullable=True, index=True)
     
     request_date = Column(Date, nullable=False, default=date.today)
     appointment_date = Column(Date, nullable=True)
@@ -190,7 +195,7 @@ class MaintenanceRecord(Base):
     cost = Column(Float, default=0.0)
     document_number = Column(String(100), nullable=True) # Номер ЕРП, договора, заказ-наряда
     
-    status = Column(String(30), default="REQUESTED") # REQUESTED, SCHEDULED, IN_PROGRESS, COMPLETED, CANCELLED
+    status = Column(String(30), default="REQUESTED", index=True) # REQUESTED, SCHEDULED, IN_PROGRESS, COMPLETED, CANCELLED
     description = Column(Text, nullable=True)
     notes = Column(Text, nullable=True)
     
@@ -204,10 +209,10 @@ class FuelLog(Base):
     __tablename__ = "fuel_logs"
 
     id = Column(Integer, primary_key=True, index=True)
-    vehicle_id = Column(Integer, ForeignKey("vehicles.id"), nullable=False)
-    driver_id = Column(Integer, ForeignKey("drivers.id"), nullable=True)
+    vehicle_id = Column(Integer, ForeignKey("vehicles.id"), nullable=False, index=True)
+    driver_id = Column(Integer, ForeignKey("drivers.id"), nullable=True, index=True)
     
-    period_date = Column(Date, nullable=False, default=date.today)
+    period_date = Column(Date, nullable=False, default=date.today, index=True)
     consumption_rate = Column(Float, default=0.0)      # Норма л/100км
     distance_traveled = Column(Integer, default=0)    # Пробег км
     calculated_liters = Column(Float, default=0.0)    # Расчет по норме
@@ -228,8 +233,8 @@ class AuditLog(Base):
     id = Column(Integer, primary_key=True, index=True)
     user_id = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
     username = Column(String(50), nullable=False)
-    entity_name = Column(String(50), nullable=False) # VEHICLE, DRIVER, WAYBILL, FINE, etc.
+    entity_name = Column(String(50), nullable=False, index=True) # VEHICLE, DRIVER, WAYBILL, FINE, etc.
     entity_id = Column(Integer, nullable=True)
     action = Column(String(20), nullable=False)      # CREATE, UPDATE, DELETE
     changes_json = Column(Text, nullable=True)
-    created_at = Column(DateTime, default=datetime.utcnow)
+    created_at = Column(DateTime, default=datetime.utcnow, index=True)

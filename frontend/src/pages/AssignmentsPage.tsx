@@ -1,15 +1,16 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useState, useCallback, useMemo } from 'react';
 import {
   Table, Card, Button, Input, Select, Tag, Space, Modal, Form,
-  Row, Col, DatePicker, message, Typography, Switch
+  Row, Col, DatePicker, message, Typography, Switch, Popconfirm
 } from 'antd';
 import {
-  SwapOutlined, PlusOutlined, CarOutlined, UserOutlined, StopOutlined
+  PlusOutlined, CarOutlined, StopOutlined, SearchOutlined, UploadOutlined
 } from '@ant-design/icons';
 import dayjs from 'dayjs';
 import { apiClient } from '../api/client';
 import { Assignment, Vehicle, Driver } from '../types';
 import { useAuth } from '../context/AuthContext';
+import { ExcelImportModal } from '../components/ExcelImportModal';
 
 const { Title, Text } = Typography;
 const { Option } = Select;
@@ -19,35 +20,59 @@ export const AssignmentsPage: React.FC = () => {
   const [vehicles, setVehicles] = useState<Vehicle[]>([]);
   const [drivers, setDrivers] = useState<Driver[]>([]);
   const [loading, setLoading] = useState(false);
+  const [saving, setSaving] = useState(false);
   const [activeOnly, setActiveOnly] = useState(false);
+  const [searchQuery, setSearchQuery] = useState('');
 
   // Modal
   const [isModalOpen, setIsModalOpen] = useState(false);
-  const [selectedVehicleId, setSelectedVehicleId] = useState<number | undefined>();
+  const [isImportOpen, setIsImportOpen] = useState(false);
   const [form] = Form.useForm();
   const { hasRole } = useAuth();
 
-  const loadData = async () => {
-    setLoading(true);
+  const loadReferences = useCallback(async () => {
     try {
-      const [aList, vList, dList] = await Promise.all([
-        apiClient.getAssignments({ active_only: activeOnly }),
+      const [vList, dList] = await Promise.all([
         apiClient.getVehicles(),
         apiClient.getDrivers(),
       ]);
-      setAssignments(aList);
       setVehicles(vList);
       setDrivers(dList);
+    } catch {
+      message.error('Ошибка загрузки справочников');
+    }
+  }, []);
+
+  const loadData = useCallback(async () => {
+    setLoading(true);
+    try {
+      const aList = await apiClient.getAssignments({ active_only: activeOnly });
+      setAssignments(aList);
     } catch {
       message.error('Ошибка загрузки журнала пересадок');
     } finally {
       setLoading(false);
     }
-  };
+  }, [activeOnly]);
+
+  useEffect(() => {
+    loadReferences();
+  }, [loadReferences]);
 
   useEffect(() => {
     loadData();
-  }, [activeOnly]);
+  }, [loadData]);
+
+  const filteredAssignments = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return assignments;
+    return assignments.filter(
+      (a) =>
+        a.plate_number.toLowerCase().includes(q) ||
+        a.driver_name.toLowerCase().includes(q) ||
+        (a.reason || '').toLowerCase().includes(q)
+    );
+  }, [assignments, searchQuery]);
 
   const handleOpenModal = () => {
     form.resetFields();
@@ -56,19 +81,20 @@ export const AssignmentsPage: React.FC = () => {
       start_date: dayjs(),
       reason: 'Временная замена (пересадка)'
     });
-    setSelectedVehicleId(undefined);
     setIsModalOpen(true);
   };
 
   const handleVehicleChange = (vId: number) => {
-    setSelectedVehicleId(vId);
     const vehicle = vehicles.find(v => v.id === vId);
     if (vehicle && vehicle.current_driver_name) {
       form.setFieldsValue({ notes: `Предыдущий водитель: ${vehicle.current_driver_name}` });
+    } else {
+      form.setFieldsValue({ notes: undefined });
     }
   };
 
   const handleSave = async (values: any) => {
+    setSaving(true);
     try {
       await apiClient.createAssignment({
         ...values,
@@ -78,8 +104,11 @@ export const AssignmentsPage: React.FC = () => {
       message.success('Пересадка успешно сохранена и вступила в силу');
       setIsModalOpen(false);
       loadData();
+      loadReferences();
     } catch (err: any) {
       message.error(err.response?.data?.detail || 'Ошибка сохранения пересадки');
+    } finally {
+      setSaving(false);
     }
   };
 
@@ -88,8 +117,9 @@ export const AssignmentsPage: React.FC = () => {
       await apiClient.deactivateAssignment(id);
       message.success('Закрепление/пересадка завершена');
       loadData();
-    } catch {
-      message.error('Ошибка завершения');
+      loadReferences();
+    } catch (err: any) {
+      message.error(err.response?.data?.detail || 'Ошибка завершения');
     }
   };
 
@@ -149,9 +179,16 @@ export const AssignmentsPage: React.FC = () => {
       key: 'action',
       render: (_: any, r: Assignment) => (
         hasRole(['admin', 'dispatcher']) && r.is_active && (
-          <Button size="small" icon={<StopOutlined />} onClick={() => handleDeactivate(r.id)}>
-            Завершить
-          </Button>
+          <Popconfirm
+            title="Завершить текущее закрепление?"
+            onConfirm={() => handleDeactivate(r.id)}
+            okText="Да"
+            cancelText="Нет"
+          >
+            <Button size="small" icon={<StopOutlined />}>
+              Завершить
+            </Button>
+          </Popconfirm>
         )
       ),
     },
@@ -160,31 +197,48 @@ export const AssignmentsPage: React.FC = () => {
   return (
     <div>
       <Card style={{ marginBottom: 16 }}>
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+        <div className="page-header-bar">
           <div>
             <Title level={4} style={{ margin: 0 }}>Журнал пересадок и закреплений авто</Title>
             <Text type="secondary">История всех смен водителей, временных замен на время отпусков и ремонтов</Text>
           </div>
-          <Space>
+          <Space wrap>
+            <Input
+              placeholder="Поиск по номеру, водителю..."
+              prefix={<SearchOutlined />}
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              allowClear
+              style={{ width: 240 }}
+            />
             <span>
               Только действующие: <Switch checked={activeOnly} onChange={setActiveOnly} />
             </span>
             {hasRole(['admin', 'dispatcher']) && (
-              <Button type="primary" icon={<PlusOutlined />} onClick={handleOpenModal}>
-                Оформить пересадку
-              </Button>
+              <>
+                <Button icon={<UploadOutlined />} onClick={() => setIsImportOpen(true)}>
+                  Импорт Excel
+                </Button>
+                <Button type="primary" icon={<PlusOutlined />} onClick={handleOpenModal}>
+                  Оформить пересадку
+                </Button>
+              </>
             )}
           </Space>
         </div>
       </Card>
 
       <Card>
+        <div style={{ marginBottom: 12 }}>
+          <Text strong>Всего записей в журнале: {filteredAssignments.length}</Text>
+        </div>
         <Table
-          dataSource={assignments}
+          dataSource={filteredAssignments}
           columns={columns}
           rowKey="id"
           loading={loading}
-          pagination={{ pageSize: 20 }}
+          scroll={{ x: 'max-content' }}
+          pagination={{ pageSize: 20, showSizeChanger: true }}
         />
       </Card>
 
@@ -194,13 +248,14 @@ export const AssignmentsPage: React.FC = () => {
         open={isModalOpen}
         onCancel={() => setIsModalOpen(false)}
         onOk={() => form.submit()}
+        confirmLoading={saving}
         okText="Зафиксировать пересадку"
         cancelText="Отмена"
         width={600}
       >
         <Form form={form} layout="vertical" onFinish={handleSave}>
           <Form.Item name="vehicle_id" label="Автомобиль" rules={[{ required: true, message: 'Выберите автомобиль' }]}>
-            <Select showSearch placeholder="Выберите ТС" optionFilterProp="children" onChange={handleVehicleChange}>
+            <Select showSearch allowClear placeholder="Выберите ТС" optionFilterProp="children" onChange={handleVehicleChange}>
               {vehicles.map((v) => (
                 <Option key={v.id} value={v.id}>
                   {v.plate_display} ({v.brand_model}) - текущий водитель: {v.current_driver_name || 'нет'}
@@ -210,7 +265,7 @@ export const AssignmentsPage: React.FC = () => {
           </Form.Item>
 
           <Form.Item name="driver_id" label="Назначаемый водитель" rules={[{ required: true, message: 'Выберите водителя' }]}>
-            <Select showSearch placeholder="Выберите нового водителя" optionFilterProp="children">
+            <Select showSearch allowClear placeholder="Выберите нового водителя" optionFilterProp="children">
               {drivers.map((d) => (
                 <Option key={d.id} value={d.id}>
                   {d.full_name} ({d.position}) {d.phone ? `- ${d.phone}` : ''}
@@ -249,6 +304,16 @@ export const AssignmentsPage: React.FC = () => {
           </Form.Item>
         </Form>
       </Modal>
+
+      <ExcelImportModal
+        open={isImportOpen}
+        entity="assignments"
+        onClose={() => setIsImportOpen(false)}
+        onSuccess={() => {
+          loadData();
+          loadReferences();
+        }}
+      />
     </div>
   );
 };

@@ -1,37 +1,59 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useState, useCallback } from 'react';
 import {
   Table, Card, Button, Input, Select, Tag, Space, Modal, Form,
-  Row, Col, DatePicker, message, Typography, Tooltip, Drawer, Tabs, Descriptions, Popconfirm
+  Row, Col, DatePicker, message, Typography, Tooltip, Drawer, Tabs, Descriptions, Popconfirm, Alert, Divider, Checkbox, InputNumber
 } from 'antd';
 import {
-  CarOutlined, PlusOutlined, SearchOutlined, DownloadOutlined,
-  EditOutlined, DeleteOutlined, InfoCircleOutlined, SwapOutlined, WarningOutlined
+  PlusOutlined, SearchOutlined, DownloadOutlined, UploadOutlined,
+  EditOutlined, DeleteOutlined, InfoCircleOutlined, SwapOutlined, EyeOutlined
 } from '@ant-design/icons';
+import { useSearchParams } from 'react-router-dom';
 import dayjs from 'dayjs';
 import { apiClient } from '../api/client';
 import { Vehicle, Company, Department, Driver } from '../types';
 import { useAuth } from '../context/AuthContext';
+import { DocumentLinkInput, openDocumentUrl } from '../components/DocumentLinkField';
+import { ExcelImportModal } from '../components/ExcelImportModal';
+import {
+  ASSIGNMENT_TYPE_META,
+  FINE_STATUS_META,
+  MAINTENANCE_STATUS_META,
+  MAINTENANCE_TYPE_META,
+  VEHICLE_STATUS_META,
+  formatCurrency,
+  formatDate,
+  formatNumber,
+  getEnumMeta,
+} from '../utils/formatters';
 
-const { Title, Text } = Typography;
+const { Text } = Typography;
 const { Option } = Select;
 
 export const VehiclesPage: React.FC = () => {
+  const [searchParams, setSearchParams] = useSearchParams();
   const [vehicles, setVehicles] = useState<Vehicle[]>([]);
   const [companies, setCompanies] = useState<Company[]>([]);
   const [departments, setDepartments] = useState<Department[]>([]);
   const [drivers, setDrivers] = useState<Driver[]>([]);
   const [loading, setLoading] = useState(false);
 
-  // Filters
+  // Filters (initialized from URL query params for Dashboard card navigation)
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedCompany, setSelectedCompany] = useState<number | undefined>();
   const [selectedDept, setSelectedDept] = useState<number | undefined>();
-  const [selectedStatus, setSelectedStatus] = useState<string | undefined>();
-  const [selectedInsState, setSelectedInsState] = useState<string | undefined>();
-  const [selectedInspState, setSelectedInspState] = useState<string | undefined>();
+  const [selectedStatus, setSelectedStatus] = useState<string | undefined>(
+    () => searchParams.get('status') || undefined
+  );
+  const [selectedInsState, setSelectedInsState] = useState<string | undefined>(
+    () => searchParams.get('insurance_state') || undefined
+  );
+  const [selectedInspState, setSelectedInspState] = useState<string | undefined>(
+    () => searchParams.get('inspection_state') || undefined
+  );
 
   // Modals & Details
   const [isModalOpen, setIsModalOpen] = useState(false);
+  const [isImportOpen, setIsImportOpen] = useState(false);
   const [editingVehicle, setEditingVehicle] = useState<Vehicle | null>(null);
   const [drawerVehicleId, setDrawerVehicleId] = useState<number | null>(null);
   const [vehicleHistory, setVehicleHistory] = useState<any | null>(null);
@@ -41,44 +63,69 @@ export const VehiclesPage: React.FC = () => {
   const [isAssignModalOpen, setIsAssignModalOpen] = useState(false);
   const [assignTargetVehicle, setAssignTargetVehicle] = useState<Vehicle | null>(null);
   const [exporting, setExporting] = useState(false);
+  const [saving, setSaving] = useState(false);
 
   const [form] = Form.useForm();
   const [assignForm] = Form.useForm();
   const { hasRole } = useAuth();
 
-  const loadData = async () => {
-    setLoading(true);
+  const loadReferences = useCallback(async () => {
     try {
-      const [vList, cList, dList, drList] = await Promise.all([
-        apiClient.getVehicles({
-          query: searchQuery,
-          company_id: selectedCompany,
-          department_id: selectedDept,
-          status: selectedStatus,
-          insurance_state: selectedInsState,
-          inspection_state: selectedInspState,
-        }),
+      const [cList, dList, drList] = await Promise.all([
         apiClient.getCompanies(),
         apiClient.getDepartments(),
         apiClient.getDrivers(),
       ]);
-      setVehicles(vList);
       setCompanies(cList);
       setDepartments(dList);
       setDrivers(drList);
-    } catch (err: any) {
+    } catch {
+      message.error('Ошибка загрузки справочников');
+    }
+  }, []);
+
+  const loadData = useCallback(async () => {
+    setLoading(true);
+    try {
+      const vList = await apiClient.getVehicles({
+        query: searchQuery,
+        company_id: selectedCompany,
+        department_id: selectedDept,
+        status: selectedStatus,
+        insurance_state: selectedInsState,
+        inspection_state: selectedInspState,
+      });
+      setVehicles(vList);
+    } catch {
       message.error('Ошибка загрузки данных автопарка');
     } finally {
       setLoading(false);
     }
-  };
+  }, [searchQuery, selectedCompany, selectedDept, selectedStatus, selectedInsState, selectedInspState]);
 
   useEffect(() => {
-    loadData();
-  }, [selectedCompany, selectedDept, selectedStatus, selectedInsState, selectedInspState]);
+    loadReferences();
+  }, [loadReferences]);
 
-  const handleSearch = () => {
-    loadData();
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      loadData();
+    }, searchQuery ? 300 : 0);
+    return () => clearTimeout(timer);
+  }, [loadData, searchQuery]);
+
+  const hasActiveFilters = Boolean(
+    searchQuery || selectedCompany || selectedDept || selectedStatus || selectedInsState || selectedInspState
+  );
+
+  const handleResetFilters = () => {
+    setSearchQuery('');
+    setSelectedCompany(undefined);
+    setSelectedDept(undefined);
+    setSelectedStatus(undefined);
+    setSelectedInsState(undefined);
+    setSelectedInspState(undefined);
+    setSearchParams({});
   };
 
   const handleExport = async () => {
@@ -94,6 +141,7 @@ export const VehiclesPage: React.FC = () => {
   };
 
   const handleOpenModal = (v?: Vehicle) => {
+    form.resetFields();
     if (v) {
       setEditingVehicle(v);
       form.setFieldsValue({
@@ -104,7 +152,6 @@ export const VehiclesPage: React.FC = () => {
       });
     } else {
       setEditingVehicle(null);
-      form.resetFields();
       form.setFieldsValue({
         status: 'ACTIVE',
         fuel_type: 'АИ-92',
@@ -117,6 +164,7 @@ export const VehiclesPage: React.FC = () => {
   };
 
   const handleSaveVehicle = async (values: any) => {
+    setSaving(true);
     try {
       const payload = {
         ...values,
@@ -136,6 +184,8 @@ export const VehiclesPage: React.FC = () => {
       loadData();
     } catch (err: any) {
       message.error(err.response?.data?.detail || 'Ошибка сохранения');
+    } finally {
+      setSaving(false);
     }
   };
 
@@ -151,6 +201,7 @@ export const VehiclesPage: React.FC = () => {
 
   const handleOpenDrawer = async (vehicleId: number) => {
     setDrawerVehicleId(vehicleId);
+    setVehicleHistory(null);
     setHistoryLoading(true);
     try {
       const data = await apiClient.getVehicleHistory(vehicleId);
@@ -175,17 +226,23 @@ export const VehiclesPage: React.FC = () => {
   };
 
   const handleSaveAssignment = async (values: any) => {
+    setSaving(true);
     try {
       await apiClient.createAssignment({
         ...values,
-        start_date: values.start_date.format('YYYY-MM-DD'),
+        start_date: values.start_date ? values.start_date.format('YYYY-MM-DD') : dayjs().format('YYYY-MM-DD'),
         end_date: values.end_date ? values.end_date.format('YYYY-MM-DD') : null,
       });
       message.success('Пересадка успешно зафиксирована');
       setIsAssignModalOpen(false);
       loadData();
+      if (drawerVehicleId !== null && drawerVehicleId === values.vehicle_id) {
+        handleOpenDrawer(drawerVehicleId);
+      }
     } catch (err: any) {
       message.error(err.response?.data?.detail || 'Ошибка фиксации пересадки');
+    } finally {
+      setSaving(false);
     }
   };
 
@@ -322,13 +379,13 @@ export const VehiclesPage: React.FC = () => {
     <div>
       <Card style={{ marginBottom: 16 }}>
         <Row gutter={[12, 12]} align="middle">
-          <Col xs={24} sm={8} md={6}>
+          <Col xs={24} sm={12} md={5}>
             <Input
               placeholder="Поиск по номеру, марке, VIN..."
               prefix={<SearchOutlined />}
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              onPressEnter={handleSearch}
+              onPressEnter={loadData}
               allowClear
             />
           </Col>
@@ -358,7 +415,7 @@ export const VehiclesPage: React.FC = () => {
               ))}
             </Select>
           </Col>
-          <Col xs={12} sm={6} md={3}>
+          <Col xs={8} sm={6} md={3}>
             <Select
               placeholder="Статус ТС"
               style={{ width: '100%' }}
@@ -370,9 +427,24 @@ export const VehiclesPage: React.FC = () => {
               <Option value="REPAIR">В ремонте</Option>
               <Option value="RESERVE">Резерв</Option>
               <Option value="WRITE_OFF">Списание</Option>
+              <Option value="SOLD">Продан</Option>
             </Select>
           </Col>
-          <Col xs={12} sm={6} md={3}>
+          <Col xs={8} sm={6} md={3}>
+            <Select
+              placeholder="Страховка"
+              style={{ width: '100%' }}
+              allowClear
+              value={selectedInsState}
+              onChange={setSelectedInsState}
+            >
+              <Option value="EXPIRED">Просрочена</Option>
+              <Option value="WARNING">Скоро (&lt;30 дн)</Option>
+              <Option value="OK">В норме</Option>
+              <Option value="UNSET">Не указана</Option>
+            </Select>
+          </Col>
+          <Col xs={8} sm={6} md={2}>
             <Select
               placeholder="Техосмотр"
               style={{ width: '100%' }}
@@ -383,11 +455,14 @@ export const VehiclesPage: React.FC = () => {
               <Option value="EXPIRED">Просрочен</Option>
               <Option value="WARNING">Скоро (&lt;30 дн)</Option>
               <Option value="OK">В норме</Option>
+              <Option value="UNSET">Не указан</Option>
             </Select>
           </Col>
-          <Col xs={24} sm={12} md={4} style={{ textAlign: 'right' }}>
-            <Space>
-              <Button onClick={handleSearch} type="primary">Применить</Button>
+          <Col xs={24} sm={12} md={3} style={{ textAlign: 'right' }}>
+            <Space wrap>
+              {hasActiveFilters && (
+                <Button onClick={handleResetFilters}>Сбросить</Button>
+              )}
               {hasRole(['admin', 'dispatcher']) && (
                 <Button icon={<PlusOutlined />} type="primary" onClick={() => handleOpenModal()}>
                   Добавить
@@ -399,11 +474,18 @@ export const VehiclesPage: React.FC = () => {
       </Card>
 
       <Card>
-        <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: 12 }}>
+        <div style={{ display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8, marginBottom: 12 }}>
           <Text strong>Найдено автомобилей: {vehicles.length}</Text>
-          <Button icon={<DownloadOutlined />} loading={exporting} onClick={handleExport}>
-            Выгрузить в Excel
-          </Button>
+          <Space wrap>
+            {hasRole(['admin', 'dispatcher']) && (
+              <Button icon={<UploadOutlined />} onClick={() => setIsImportOpen(true)}>
+                Импорт Excel
+              </Button>
+            )}
+            <Button icon={<DownloadOutlined />} loading={exporting} onClick={handleExport}>
+              Выгрузить в Excel
+            </Button>
+          </Space>
         </div>
 
         <Table
@@ -422,6 +504,7 @@ export const VehiclesPage: React.FC = () => {
         open={isModalOpen}
         onCancel={() => setIsModalOpen(false)}
         onOk={() => form.submit()}
+        confirmLoading={saving}
         width={700}
         okText="Сохранить"
         cancelText="Отмена"
@@ -484,6 +567,7 @@ export const VehiclesPage: React.FC = () => {
                   <Option value="REPAIR">В ремонте</Option>
                   <Option value="RESERVE">В резерве</Option>
                   <Option value="WRITE_OFF">Списание</Option>
+                  <Option value="SOLD">Продан</Option>
                 </Select>
               </Form.Item>
             </Col>
@@ -505,7 +589,7 @@ export const VehiclesPage: React.FC = () => {
           <Row gutter={16}>
             <Col span={8}>
               <Form.Item name="current_mileage" label="Текущий пробег (км)">
-                <Input type="number" />
+                <InputNumber min={0} style={{ width: '100%' }} />
               </Form.Item>
             </Col>
             <Col span={8}>
@@ -520,9 +604,55 @@ export const VehiclesPage: React.FC = () => {
             </Col>
           </Row>
 
+          <Row gutter={16} align="middle">
+            <Col span={8}>
+              <Form.Item name="inspection_interval_months" label="Период ТО (мес.)">
+                <Select>
+                  <Option value={12}>12 мес. (обычный)</Option>
+                  <Option value={6}>6 мес. (коммерческий)</Option>
+                </Select>
+              </Form.Item>
+            </Col>
+            <Col span={8}>
+              <Form.Item name="location_notes" label="Локация / Акт">
+                <Input placeholder="Емцова 11, Шымкент..." />
+              </Form.Item>
+            </Col>
+            <Col span={8} style={{ paddingTop: 14 }}>
+              <Space>
+                <Form.Item name="has_gps" valuePropName="checked" style={{ marginBottom: 0 }}>
+                  <Checkbox>GPS трекер</Checkbox>
+                </Form.Item>
+                <Form.Item name="has_branding" valuePropName="checked" style={{ marginBottom: 0 }}>
+                  <Checkbox>Бренд</Checkbox>
+                </Form.Item>
+              </Space>
+            </Col>
+          </Row>
+
           <Form.Item name="notes" label="Примечания и комментарии">
             <Input.TextArea rows={2} placeholder="Акты передачи, примечания..." />
           </Form.Item>
+
+          <Divider style={{ margin: '12px 0' }}>Ссылки и сканы документов</Divider>
+
+          <Row gutter={16}>
+            <Col span={24}>
+              <Form.Item name="tech_passport_url" label="Скан / ссылка на техпаспорт">
+                <DocumentLinkInput placeholder="Ссылка на скан техпаспорта или загрузите файл..." />
+              </Form.Item>
+            </Col>
+            <Col span={12}>
+              <Form.Item name="insurance_url" label="Скан / ссылка на страховой полис">
+                <DocumentLinkInput placeholder="Ссылка на полис ОГПО..." />
+              </Form.Item>
+            </Col>
+            <Col span={12}>
+              <Form.Item name="inspection_url" label="Скан / ссылка на техосмотр">
+                <DocumentLinkInput placeholder="Ссылка на карту ТО..." />
+              </Form.Item>
+            </Col>
+          </Row>
         </Form>
       </Modal>
 
@@ -532,6 +662,7 @@ export const VehiclesPage: React.FC = () => {
         open={isAssignModalOpen}
         onCancel={() => setIsAssignModalOpen(false)}
         onOk={() => assignForm.submit()}
+        confirmLoading={saving}
         okText="Закрепить водителя"
         cancelText="Отмена"
       >
@@ -541,7 +672,7 @@ export const VehiclesPage: React.FC = () => {
           </Form.Item>
 
           <Form.Item name="driver_id" label="Выберите водителя" rules={[{ required: true, message: 'Выберите водителя' }]}>
-            <Select showSearch placeholder="Поиск по ФИО водителя" optionFilterProp="children">
+            <Select showSearch allowClear placeholder="Поиск по ФИО водителя" optionFilterProp="children">
               {drivers.map((d) => (
                 <Option key={d.id} value={d.id}>
                   {d.full_name} ({d.position}) {d.phone ? `- ${d.phone}` : ''}
@@ -561,7 +692,7 @@ export const VehiclesPage: React.FC = () => {
               </Form.Item>
             </Col>
             <Col span={12}>
-              <Form.Item name="start_date" label="Дата передачи">
+              <Form.Item name="start_date" label="Дата передачи" rules={[{ required: true, message: 'Укажите дату' }]}>
                 <DatePicker format="DD.MM.YYYY" style={{ width: '100%' }} />
               </Form.Item>
             </Col>
@@ -581,7 +712,7 @@ export const VehiclesPage: React.FC = () => {
       <Drawer
         title={`Карточка автомобиля: ${vehicleHistory?.vehicle?.plate_display || ''}`}
         placement="right"
-        width={750}
+        size="large"
         onClose={() => setDrawerVehicleId(null)}
         open={drawerVehicleId !== null}
       >
@@ -594,7 +725,7 @@ export const VehiclesPage: React.FC = () => {
               label: 'Общая информация',
               children: (
                 <div>
-                  <Descriptions bordered column={2} size="small">
+                  <Descriptions bordered column={{ xs: 1, sm: 2 }} size="small">
                     <Descriptions.Item label="Гос. номер">{vehicleHistory.vehicle.plate_display}</Descriptions.Item>
                     <Descriptions.Item label="Марка">{vehicleHistory.vehicle.brand_model}</Descriptions.Item>
                     <Descriptions.Item label="Компания">{vehicleHistory.vehicle.company_name || '—'}</Descriptions.Item>
@@ -602,15 +733,69 @@ export const VehiclesPage: React.FC = () => {
                     <Descriptions.Item label="Топливо">{vehicleHistory.vehicle.fuel_type}</Descriptions.Item>
                     <Descriptions.Item label="Карта ГСМ">{vehicleHistory.vehicle.fuel_card_number || '—'}</Descriptions.Item>
                     <Descriptions.Item label="Страховка до">
-                      {vehicleHistory.vehicle.insurance_expiry || '—'}
+                      {formatDate(vehicleHistory.vehicle.insurance_expiry)}
                     </Descriptions.Item>
                     <Descriptions.Item label="Техосмотр до">
-                      {vehicleHistory.vehicle.inspection_expiry || '—'}
+                      {formatDate(vehicleHistory.vehicle.inspection_expiry)}
                     </Descriptions.Item>
-                    <Descriptions.Item label="Текущий пробег">{vehicleHistory.vehicle.current_mileage} км</Descriptions.Item>
-                    <Descriptions.Item label="Статус">{vehicleHistory.vehicle.status}</Descriptions.Item>
+                    <Descriptions.Item label="Текущий пробег">{formatNumber(vehicleHistory.vehicle.current_mileage)} км</Descriptions.Item>
+                    <Descriptions.Item label="Статус">
+                      <Tag color={getEnumMeta(VEHICLE_STATUS_META, vehicleHistory.vehicle.status).color}>
+                        {getEnumMeta(VEHICLE_STATUS_META, vehicleHistory.vehicle.status).label}
+                      </Tag>
+                    </Descriptions.Item>
                     <Descriptions.Item label="VIN">{vehicleHistory.vehicle.vin || '—'}</Descriptions.Item>
                     <Descriptions.Item label="Цвет">{vehicleHistory.vehicle.color || '—'}</Descriptions.Item>
+                    <Descriptions.Item label="GPS / Бренд">
+                      <Space size={4}>
+                        <Tag color={vehicleHistory.vehicle.has_gps ? 'green' : 'default'}>
+                          GPS: {vehicleHistory.vehicle.has_gps ? 'Да' : 'Нет'}
+                        </Tag>
+                        <Tag color={vehicleHistory.vehicle.has_branding ? 'blue' : 'default'}>
+                          Бренд: {vehicleHistory.vehicle.has_branding ? 'Да' : 'Нет'}
+                        </Tag>
+                      </Space>
+                    </Descriptions.Item>
+                    <Descriptions.Item label="Локация">{vehicleHistory.vehicle.location_notes || '—'}</Descriptions.Item>
+                    <Descriptions.Item label="Скан техпаспорта">
+                      {vehicleHistory.vehicle.tech_passport_url ? (
+                        <Button
+                          size="small"
+                          type="link"
+                          icon={<EyeOutlined />}
+                          style={{ padding: 0 }}
+                          onClick={() => openDocumentUrl(vehicleHistory.vehicle.tech_passport_url)}
+                        >
+                          Открыть скан
+                        </Button>
+                      ) : '—'}
+                    </Descriptions.Item>
+                    <Descriptions.Item label="Скан страховки">
+                      {vehicleHistory.vehicle.insurance_url ? (
+                        <Button
+                          size="small"
+                          type="link"
+                          icon={<EyeOutlined />}
+                          style={{ padding: 0 }}
+                          onClick={() => openDocumentUrl(vehicleHistory.vehicle.insurance_url)}
+                        >
+                          Открыть скан
+                        </Button>
+                      ) : '—'}
+                    </Descriptions.Item>
+                    <Descriptions.Item label="Скан техосмотра" span={2}>
+                      {vehicleHistory.vehicle.inspection_url ? (
+                        <Button
+                          size="small"
+                          type="link"
+                          icon={<EyeOutlined />}
+                          style={{ padding: 0 }}
+                          onClick={() => openDocumentUrl(vehicleHistory.vehicle.inspection_url)}
+                        >
+                          Открыть скан
+                        </Button>
+                      ) : '—'}
+                    </Descriptions.Item>
                   </Descriptions>
                   {vehicleHistory.vehicle.notes && (
                     <div style={{ marginTop: 16 }}>
@@ -625,17 +810,85 @@ export const VehiclesPage: React.FC = () => {
               key: 'drivers',
               label: `Пересадки (${vehicleHistory.assignments.length})`,
               children: (
+                <div>
+                  {vehicleHistory.assignments.length === 0 && (
+                    <Alert
+                      type="info"
+                      showIcon
+                      style={{ marginBottom: 12 }}
+                      title="Закрепления и пересадки ведутся отдельно от путевых листов"
+                      description="Выписанные путевые листы отображаются на соседней вкладке «Путевые листы». Чтобы закрепить водителя за авто, нажмите кнопку «Пересадить водителя»."
+                      action={
+                        hasRole(['admin', 'dispatcher']) && (
+                          <Button size="small" type="primary" onClick={() => handleOpenAssignModal(vehicleHistory.vehicle)}>
+                            Закрепить водителя
+                          </Button>
+                        )
+                      }
+                    />
+                  )}
+                  <Table
+                    dataSource={vehicleHistory.assignments}
+                    rowKey="id"
+                    size="small"
+                    scroll={{ x: 'max-content' }}
+                    pagination={false}
+                    columns={[
+                      { title: 'Водитель', dataIndex: 'driver_name' },
+                      {
+                        title: 'Тип',
+                        dataIndex: 'assignment_type',
+                        render: (t: string) => {
+                          const meta = getEnumMeta(ASSIGNMENT_TYPE_META, t);
+                          return <Tag color={meta.color}>{meta.label}</Tag>;
+                        },
+                      },
+                      { title: 'С', dataIndex: 'start_date', render: (d: string) => formatDate(d) },
+                      { title: 'По', dataIndex: 'end_date', render: (t: string) => t ? formatDate(t) : 'По наст. время' },
+                      { title: 'Причина', dataIndex: 'reason', render: (r: string) => r || '—' },
+                    ]}
+                  />
+                </div>
+              )
+            },
+            {
+              key: 'waybills',
+              label: `Путевые листы (${vehicleHistory.waybills?.length || 0})`,
+              children: (
                 <Table
-                  dataSource={vehicleHistory.assignments}
+                  dataSource={vehicleHistory.waybills || []}
                   rowKey="id"
                   size="small"
+                  scroll={{ x: 'max-content' }}
                   pagination={false}
                   columns={[
-                    { title: 'Водитель', dataIndex: 'driver_name' },
-                    { title: 'Тип', dataIndex: 'assignment_type', render: (t) => t === 'PRIMARY' ? <Tag color="blue">Основной</Tag> : <Tag color="orange">Замена</Tag> },
-                    { title: 'С', dataIndex: 'start_date' },
-                    { title: 'По', dataIndex: 'end_date', render: (t) => t || 'По наст. время' },
-                    { title: 'Причина', dataIndex: 'reason' },
+                    { title: '№ Путевки', dataIndex: 'waybill_number', render: (t: string) => <Text strong>{t}</Text> },
+                    { title: 'Водитель', dataIndex: 'driver_name', render: (n: string) => n || '—' },
+                    {
+                      title: 'Период',
+                      render: (_: any, w: any) => `${formatDate(w.issue_date)} – ${formatDate(w.valid_until)}`,
+                    },
+                    {
+                      title: 'Пробег',
+                      render: (_: any, w: any) =>
+                        w.total_distance > 0
+                          ? `${formatNumber(w.total_distance)} км (${formatNumber(w.start_odometer)} → ${formatNumber(w.end_odometer)})`
+                          : `${formatNumber(w.start_odometer)} км`,
+                    },
+                    {
+                      title: 'Статус',
+                      dataIndex: 'status',
+                      render: (st: string) => {
+                        const map: Record<string, { label: string; color: string }> = {
+                          ISSUED: { label: 'На руках', color: 'processing' },
+                          RETURNED: { label: 'Сдан', color: 'success' },
+                          OVERDUE: { label: 'Просрочен', color: 'error' },
+                          LOST: { label: 'Утерян', color: 'default' },
+                        };
+                        const item = map[st] || { label: st, color: 'default' };
+                        return <Tag color={item.color}>{item.label}</Tag>;
+                      },
+                    },
                   ]}
                 />
               )
@@ -648,13 +901,21 @@ export const VehiclesPage: React.FC = () => {
                   dataSource={vehicleHistory.fines}
                   rowKey="id"
                   size="small"
+                  scroll={{ x: 'max-content' }}
                   pagination={false}
                   columns={[
                     { title: '№ Протокола', dataIndex: 'notice_number' },
-                    { title: 'Дата', dataIndex: 'violation_date' },
-                    { title: 'Водитель', dataIndex: 'driver_name' },
-                    { title: 'Сумма', dataIndex: 'amount' },
-                    { title: 'Статус', dataIndex: 'status', render: (st) => st === 'PAID' ? <Tag color="green">Оплачен</Tag> : <Tag color="red">Не оплачен</Tag> },
+                    { title: 'Дата', dataIndex: 'violation_date', render: (d: string) => formatDate(d) },
+                    { title: 'Водитель', dataIndex: 'driver_name', render: (n: string) => n || '—' },
+                    { title: 'Сумма', dataIndex: 'amount', render: (a: number) => a > 0 ? formatCurrency(a) : '—' },
+                    {
+                      title: 'Статус',
+                      dataIndex: 'status',
+                      render: (st: string) => {
+                        const meta = getEnumMeta(FINE_STATUS_META, st);
+                        return <Tag color={meta.color}>{meta.label}</Tag>;
+                      },
+                    },
                   ]}
                 />
               )
@@ -667,13 +928,28 @@ export const VehiclesPage: React.FC = () => {
                   dataSource={vehicleHistory.maintenance}
                   rowKey="id"
                   size="small"
+                  scroll={{ x: 'max-content' }}
                   pagination={false}
                   columns={[
-                    { title: 'Дата', dataIndex: 'request_date' },
-                    { title: 'Тип', dataIndex: 'service_type' },
-                    { title: 'Описание', dataIndex: 'description' },
-                    { title: 'СТО', dataIndex: 'contractor' },
-                    { title: 'Статус', dataIndex: 'status', render: (st) => <Tag>{st}</Tag> },
+                    { title: 'Дата', dataIndex: 'request_date', render: (d: string) => formatDate(d) },
+                    {
+                      title: 'Тип',
+                      dataIndex: 'service_type',
+                      render: (t: string) => {
+                        const meta = getEnumMeta(MAINTENANCE_TYPE_META, t);
+                        return <Tag color={meta.color}>{meta.label}</Tag>;
+                      },
+                    },
+                    { title: 'Описание', dataIndex: 'description', render: (d: string) => d || '—' },
+                    { title: 'СТО', dataIndex: 'contractor', render: (c: string) => c || '—' },
+                    {
+                      title: 'Статус',
+                      dataIndex: 'status',
+                      render: (st: string) => {
+                        const meta = getEnumMeta(MAINTENANCE_STATUS_META, st);
+                        return <Tag color={meta.color}>{meta.label}</Tag>;
+                      },
+                    },
                   ]}
                 />
               )
@@ -681,6 +957,13 @@ export const VehiclesPage: React.FC = () => {
           ]} />
         )}
       </Drawer>
+
+      <ExcelImportModal
+        open={isImportOpen}
+        entity="vehicles"
+        onClose={() => setIsImportOpen(false)}
+        onSuccess={loadData}
+      />
     </div>
   );
 };

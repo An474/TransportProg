@@ -1,17 +1,19 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useState, useCallback } from 'react';
 import {
   Table, Card, Button, Input, Select, Tag, Space, Modal, Form,
   Row, Col, message, Typography, Tooltip, Popconfirm, DatePicker
 } from 'antd';
 import {
-  TeamOutlined, PlusOutlined, SearchOutlined, EditOutlined, DeleteOutlined, SwapOutlined, CarOutlined
+  PlusOutlined, SearchOutlined, EditOutlined, DeleteOutlined, SwapOutlined, CarOutlined, FileTextOutlined, UploadOutlined
 } from '@ant-design/icons';
 import { apiClient } from '../api/client';
 import { Driver, Department, Vehicle } from '../types';
 import { useAuth } from '../context/AuthContext';
+import { DocumentLinkInput, openDocumentUrl } from '../components/DocumentLinkField';
+import { ExcelImportModal } from '../components/ExcelImportModal';
 import dayjs from 'dayjs';
 
-const { Title, Text } = Typography;
+const { Text } = Typography;
 const { Option } = Select;
 
 export const DriversPage: React.FC = () => {
@@ -27,59 +29,80 @@ export const DriversPage: React.FC = () => {
 
   // Driver Modal
   const [isModalOpen, setIsModalOpen] = useState(false);
+  const [isImportOpen, setIsImportOpen] = useState(false);
   const [editingDriver, setEditingDriver] = useState<Driver | null>(null);
 
   // Assignment Modal
   const [isAssignModalOpen, setIsAssignModalOpen] = useState(false);
   const [assignTargetDriver, setAssignTargetDriver] = useState<Driver | null>(null);
+  const [saving, setSaving] = useState(false);
 
   const [form] = Form.useForm();
   const [assignForm] = Form.useForm();
   const { hasRole } = useAuth();
 
-  const loadData = async () => {
-    setLoading(true);
+  const loadReferences = useCallback(async () => {
     try {
-      const [drList, dList, vList] = await Promise.all([
-        apiClient.getDrivers({
-          query: searchQuery,
-          department_id: selectedDept,
-          status: selectedStatus,
-        }),
+      const [dList, vList] = await Promise.all([
         apiClient.getDepartments(),
         apiClient.getVehicles(),
       ]);
-      setDrivers(drList);
       setDepartments(dList);
       setVehicles(vList);
+    } catch {
+      message.error('Ошибка загрузки справочников');
+    }
+  }, []);
+
+  const loadData = useCallback(async () => {
+    setLoading(true);
+    try {
+      const drList = await apiClient.getDrivers({
+        query: searchQuery,
+        department_id: selectedDept,
+        status: selectedStatus,
+      });
+      setDrivers(drList);
     } catch {
       message.error('Ошибка загрузки списка водителей');
     } finally {
       setLoading(false);
     }
-  };
+  }, [searchQuery, selectedDept, selectedStatus]);
 
   useEffect(() => {
-    loadData();
-  }, [selectedDept, selectedStatus]);
+    loadReferences();
+  }, [loadReferences]);
 
-  const handleSearch = () => {
-    loadData();
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      loadData();
+    }, searchQuery ? 300 : 0);
+    return () => clearTimeout(timer);
+  }, [loadData, searchQuery]);
+
+  const hasActiveFilters = Boolean(searchQuery || selectedDept || selectedStatus);
+
+  const handleResetFilters = () => {
+    setSearchQuery('');
+    setSelectedDept(undefined);
+    setSelectedStatus(undefined);
   };
 
   const handleOpenModal = (d?: Driver) => {
+    form.resetFields();
     if (d) {
       setEditingDriver(d);
       form.setFieldsValue(d);
     } else {
       setEditingDriver(null);
-      form.resetFields();
       form.setFieldsValue({ status: 'ACTIVE', position: 'Инсталлятор' });
     }
     setIsModalOpen(true);
   };
 
   const handleSaveDriver = async (values: any) => {
+    setSaving(true);
     try {
       if (editingDriver) {
         await apiClient.updateDriver(editingDriver.id, values);
@@ -92,6 +115,8 @@ export const DriversPage: React.FC = () => {
       loadData();
     } catch (err: any) {
       message.error(err.response?.data?.detail || 'Ошибка сохранения');
+    } finally {
+      setSaving(false);
     }
   };
 
@@ -118,17 +143,21 @@ export const DriversPage: React.FC = () => {
   };
 
   const handleSaveAssignment = async (values: any) => {
+    setSaving(true);
     try {
       await apiClient.createAssignment({
         ...values,
-        start_date: values.start_date.format('YYYY-MM-DD'),
+        start_date: values.start_date ? values.start_date.format('YYYY-MM-DD') : dayjs().format('YYYY-MM-DD'),
         end_date: values.end_date ? values.end_date.format('YYYY-MM-DD') : null,
       });
       message.success('Автомобиль успешно закреплен за сотрудником');
       setIsAssignModalOpen(false);
       loadData();
+      loadReferences();
     } catch (err: any) {
       message.error(err.response?.data?.detail || 'Ошибка закрепления');
+    } finally {
+      setSaving(false);
     }
   };
 
@@ -169,6 +198,31 @@ export const DriversPage: React.FC = () => {
           )}
         </div>
       ),
+    },
+    {
+      title: 'Договор вождения',
+      key: 'driving_contract',
+      render: (_: any, r: Driver) => {
+        if (!r.driving_contract_number && !r.driving_contract_url) {
+          return <Text type="secondary">—</Text>;
+        }
+        return (
+          <Space orientation="vertical" size={2}>
+            {r.driving_contract_number && <Text>{r.driving_contract_number}</Text>}
+            {r.driving_contract_url && (
+              <Button
+                size="small"
+                type="link"
+                icon={<FileTextOutlined />}
+                style={{ padding: 0, height: 'auto' }}
+                onClick={() => openDocumentUrl(r.driving_contract_url)}
+              >
+                Открыть скан
+              </Button>
+            )}
+          </Space>
+        );
+      },
     },
     {
       title: 'Статус',
@@ -222,7 +276,7 @@ export const DriversPage: React.FC = () => {
               prefix={<SearchOutlined />}
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              onPressEnter={handleSearch}
+              onPressEnter={loadData}
               allowClear
             />
           </Col>
@@ -250,16 +304,24 @@ export const DriversPage: React.FC = () => {
               <Option value="ACTIVE">Работает</Option>
               <Option value="VACATION">В отпуске</Option>
               <Option value="SICK_LEAVE">Больничный</Option>
+              <Option value="SUSPENDED">Отстранен</Option>
               <Option value="DISMISSED">Уволен</Option>
             </Select>
           </Col>
-          <Col xs={24} sm={4} md={7} style={{ textAlign: 'right' }}>
-            <Space>
-              <Button onClick={handleSearch} type="primary">Применить</Button>
+          <Col xs={24} sm={24} md={7} style={{ textAlign: 'right' }}>
+            <Space wrap>
+              {hasActiveFilters && (
+                <Button onClick={handleResetFilters}>Сбросить</Button>
+              )}
               {hasRole(['admin', 'dispatcher']) && (
-                <Button icon={<PlusOutlined />} type="primary" onClick={() => handleOpenModal()}>
-                  Добавить водителя
-                </Button>
+                <>
+                  <Button icon={<UploadOutlined />} onClick={() => setIsImportOpen(true)}>
+                    Импорт Excel
+                  </Button>
+                  <Button icon={<PlusOutlined />} type="primary" onClick={() => handleOpenModal()}>
+                    Добавить водителя
+                  </Button>
+                </>
               )}
             </Space>
           </Col>
@@ -275,6 +337,7 @@ export const DriversPage: React.FC = () => {
           columns={columns}
           rowKey="id"
           loading={loading}
+          scroll={{ x: 'max-content' }}
           pagination={{ pageSize: 25, showSizeChanger: true }}
         />
       </Card>
@@ -285,6 +348,7 @@ export const DriversPage: React.FC = () => {
         open={isModalOpen}
         onCancel={() => setIsModalOpen(false)}
         onOk={() => form.submit()}
+        confirmLoading={saving}
         okText="Сохранить"
         cancelText="Отмена"
       >
@@ -338,6 +402,19 @@ export const DriversPage: React.FC = () => {
             </Col>
           </Row>
 
+          <Row gutter={16}>
+            <Col span={24}>
+              <Form.Item name="driving_contract_number" label="Договор вождения (№ и дата)">
+                <Input placeholder="ДВ-014 от 12.03.2026" />
+              </Form.Item>
+            </Col>
+            <Col span={24}>
+              <Form.Item name="driving_contract_url" label="Скан / ссылка на договор вождения">
+                <DocumentLinkInput placeholder="Ссылка на договор или загрузите файл..." />
+              </Form.Item>
+            </Col>
+          </Row>
+
           <Form.Item name="notes" label="Примечания">
             <Input.TextArea rows={2} placeholder="Номер удостоверения, права, комментарии..." />
           </Form.Item>
@@ -350,6 +427,7 @@ export const DriversPage: React.FC = () => {
         open={isAssignModalOpen}
         onCancel={() => setIsAssignModalOpen(false)}
         onOk={() => assignForm.submit()}
+        confirmLoading={saving}
         okText="Закрепить"
         cancelText="Отмена"
       >
@@ -359,7 +437,7 @@ export const DriversPage: React.FC = () => {
           </Form.Item>
 
           <Form.Item name="vehicle_id" label="Выберите автомобиль" rules={[{ required: true, message: 'Выберите автомобиль' }]}>
-            <Select showSearch placeholder="Поиск по гос. номеру или марке" optionFilterProp="children">
+            <Select showSearch allowClear placeholder="Поиск по гос. номеру или марке" optionFilterProp="children">
               {vehicles.map((v) => (
                 <Option key={v.id} value={v.id}>
                   {v.plate_display} ({v.brand_model}) - {v.department_name || 'Без отдела'}
@@ -379,7 +457,7 @@ export const DriversPage: React.FC = () => {
               </Form.Item>
             </Col>
             <Col span={12}>
-              <Form.Item name="start_date" label="Дата начала">
+              <Form.Item name="start_date" label="Дата начала" rules={[{ required: true, message: 'Укажите дату' }]}>
                 <DatePicker format="DD.MM.YYYY" style={{ width: '100%' }} />
               </Form.Item>
             </Col>
@@ -390,6 +468,13 @@ export const DriversPage: React.FC = () => {
           </Form.Item>
         </Form>
       </Modal>
+
+      <ExcelImportModal
+        open={isImportOpen}
+        entity="drivers"
+        onClose={() => setIsImportOpen(false)}
+        onSuccess={loadData}
+      />
     </div>
   );
 };

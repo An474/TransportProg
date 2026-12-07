@@ -6,11 +6,14 @@ import re
 from datetime import datetime, date
 from typing import Optional, Tuple
 
+_CYR_TO_LAT = str.maketrans("АВЕКМНОРСТУХ", "ABEKMHOPCTYX")
+
+
 def normalize_plate(plate: str) -> str:
     if not plate:
         return ""
-    # Remove spaces, dashes, slashes, uppercase
-    cleaned = re.sub(r'[\s\-\/\.]', '', str(plate)).upper()
+    # Remove spaces, dashes, slashes, dots, uppercase and transliterate Cyrillic lookalikes
+    cleaned = re.sub(r'[\s\-\/\.]', '', str(plate)).upper().translate(_CYR_TO_LAT)
     return cleaned
 
 def format_plate_display(plate: str) -> str:

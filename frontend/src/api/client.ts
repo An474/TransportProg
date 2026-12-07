@@ -43,6 +43,10 @@ export const apiClient = {
     const res = await api.get('/auth/me');
     return res.data;
   },
+  changePassword: async (current_password: string, new_password: string) => {
+    const res = await api.post('/auth/change-password', { current_password, new_password });
+    return res.data;
+  },
   getUsers: async (): Promise<User[]> => {
     const res = await api.get('/auth/users');
     return res.data;
@@ -173,6 +177,18 @@ export const apiClient = {
     const res = await api.get('/fines/memo-candidates');
     return res.data;
   },
+  clearFinesMemo: async () => {
+    const res = await api.post('/fines/clear-memo');
+    return res.data;
+  },
+  uploadFile: async (file: File): Promise<{ url: string; filename: string; original_name: string }> => {
+    const formData = new FormData();
+    formData.append('file', file);
+    const res = await api.post('/files/upload', formData, {
+      headers: { 'Content-Type': 'multipart/form-data' },
+    });
+    return res.data;
+  },
 
   // Maintenance
   getMaintenance: async (params?: any): Promise<MaintenanceRecord[]> => {
@@ -199,6 +215,10 @@ export const apiClient = {
   },
   createFuelLog: async (data: any): Promise<FuelLog> => {
     const res = await api.post('/fuel', data);
+    return res.data;
+  },
+  updateFuelLog: async (id: number, data: any): Promise<FuelLog> => {
+    const res = await api.put(`/fuel/${id}`, data);
     return res.data;
   },
   deleteFuelLog: async (id: number) => {
@@ -235,16 +255,124 @@ export const apiClient = {
     const res = await api.post('/backup/test-google-drive');
     return res.data;
   },
-  checkUpdates: async () => {
-    const res = await api.get('/system/updates');
+  restoreBackup: async (filename: string) => {
+    const res = await api.post(`/backup/restore/${encodeURIComponent(filename)}`);
+    return res.data;
+  },
+  restoreBackupUpload: async (file: File) => {
+    const formData = new FormData();
+    formData.append('file', file);
+    const res = await api.post('/backup/restore-upload', formData, {
+      headers: { 'Content-Type': 'multipart/form-data' },
+    });
+    return res.data;
+  },
+  checkUpdates: async (force = false) => {
+    const res = await api.get('/system/updates', { params: force ? { force: true } : undefined });
+    return res.data;
+  },
+  getUpdateStatus: async () => {
+    const res = await api.get('/system/update-status');
     return res.data;
   },
   applyUpdate: async (data?: any) => {
     const res = await api.post('/system/update', data || {});
     return res.data;
   },
-  downloadFile: async (url: string, filename: string) => {
-    const res = await api.get(url, { responseType: 'blob' });
+  uploadUpdateZip: async (file: File) => {
+    const formData = new FormData();
+    formData.append('file', file);
+    const res = await api.post('/system/update-upload', formData, {
+      headers: { 'Content-Type': 'multipart/form-data' },
+    });
+    return res.data;
+  },
+  getRollbacks: async () => {
+    const res = await api.get('/system/rollbacks');
+    return res.data;
+  },
+  rollbackVersion: async (filename: string) => {
+    const res = await api.post(`/system/rollback/${encodeURIComponent(filename)}`);
+    return res.data;
+  },
+  getUpdateSettings: async () => {
+    const res = await api.get('/system/update-settings');
+    return res.data;
+  },
+  saveUpdateSettings: async (data: { auto_update_enabled: boolean; auto_update_hour: number }) => {
+    const res = await api.post('/system/update-settings', data);
+    return res.data;
+  },
+  getHealth: async () => {
+    const res = await api.get('/health', { timeout: 3000 });
+    return res.data;
+  },
+  downloadImportTemplate: async (entity: string, filename?: string) => {
+    await apiClient.downloadFile(`/import/${entity}/template`, filename || `Template_${entity}.xlsx`);
+  },
+  getImportMeta: async (entity: string) => {
+    const res = await api.get(`/import/${entity}/meta`);
+    return res.data;
+  },
+  inspectImport: async (
+    entity: string,
+    file: File,
+    options?: {
+      sheet_name?: string;
+      header_row?: number;
+      mapping_json?: string;
+      mode?: string;
+      default_period_month?: string;
+      create_missing_drivers?: boolean;
+    }
+  ) => {
+    const formData = new FormData();
+    formData.append('file', file);
+    if (options?.sheet_name) formData.append('sheet_name', options.sheet_name);
+    if (options?.header_row) formData.append('header_row', String(options.header_row));
+    if (options?.mapping_json) formData.append('mapping_json', options.mapping_json);
+    if (options?.mode) formData.append('mode', options.mode);
+    if (options?.default_period_month) formData.append('default_period_month', options.default_period_month);
+    if (options?.create_missing_drivers !== undefined) {
+      formData.append('create_missing_drivers', String(options.create_missing_drivers));
+    }
+    const res = await api.post(`/import/${entity}/inspect`, formData, {
+      headers: { 'Content-Type': 'multipart/form-data' },
+    });
+    return res.data;
+  },
+  commitImport: async (
+    entity: string,
+    file: File,
+    options?: {
+      sheet_name?: string;
+      header_row?: number;
+      mapping_json?: string;
+      mode?: string;
+      default_period_month?: string;
+      create_missing_drivers?: boolean;
+    }
+  ) => {
+    const formData = new FormData();
+    formData.append('file', file);
+    if (options?.sheet_name) formData.append('sheet_name', options.sheet_name);
+    if (options?.header_row) formData.append('header_row', String(options.header_row));
+    if (options?.mapping_json) formData.append('mapping_json', options.mapping_json);
+    if (options?.mode) formData.append('mode', options.mode);
+    if (options?.default_period_month) formData.append('default_period_month', options.default_period_month);
+    if (options?.create_missing_drivers !== undefined) {
+      formData.append('create_missing_drivers', String(options.create_missing_drivers));
+    }
+    const res = await api.post(`/import/${entity}/commit`, formData, {
+      headers: { 'Content-Type': 'multipart/form-data' },
+    });
+    return res.data;
+  },
+  downloadFile: async (url: string, filename: string, params?: Record<string, any>) => {
+    const cleanParams = params
+      ? Object.fromEntries(Object.entries(params).filter(([, v]) => v !== undefined && v !== null && v !== ''))
+      : undefined;
+    const res = await api.get(url, { params: cleanParams, responseType: 'blob' });
     const blobUrl = window.URL.createObjectURL(new Blob([res.data]));
     const link = document.createElement('a');
     link.href = blobUrl;

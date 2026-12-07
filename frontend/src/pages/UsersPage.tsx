@@ -1,23 +1,24 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useState, useCallback } from 'react';
 import {
   Table, Card, Button, Input, Select, Tag, Space, Modal, Form,
-  Row, Col, Switch, message, Typography, Tooltip, Popconfirm
+  Switch, message, Typography, Tooltip, Popconfirm
 } from 'antd';
 import {
   UserOutlined, PlusOutlined, EditOutlined, DeleteOutlined,
-  LockOutlined, SafetyCertificateOutlined, CheckCircleOutlined, StopOutlined
+  LockOutlined, CheckCircleOutlined, StopOutlined
 } from '@ant-design/icons';
 import dayjs from 'dayjs';
 import { apiClient } from '../api/client';
 import { User } from '../types';
 import { useAuth } from '../context/AuthContext';
 
-const { Title, Text, Paragraph } = Typography;
+const { Title, Text } = Typography;
 const { Option } = Select;
 
 export const UsersPage: React.FC = () => {
   const [users, setUsers] = useState<User[]>([]);
   const [loading, setLoading] = useState(false);
+  const [saving, setSaving] = useState(false);
 
   // Modals
   const [isModalOpen, setIsModalOpen] = useState(false);
@@ -26,7 +27,7 @@ export const UsersPage: React.FC = () => {
   const [form] = Form.useForm();
   const { user: currentUser } = useAuth();
 
-  const loadData = async () => {
+  const loadData = useCallback(async () => {
     setLoading(true);
     try {
       const data = await apiClient.getUsers();
@@ -36,11 +37,11 @@ export const UsersPage: React.FC = () => {
     } finally {
       setLoading(false);
     }
-  };
+  }, []);
 
   useEffect(() => {
     loadData();
-  }, []);
+  }, [loadData]);
 
   const handleOpenModal = (u?: User) => {
     if (u) {
@@ -64,6 +65,7 @@ export const UsersPage: React.FC = () => {
   };
 
   const handleSaveUser = async (values: any) => {
+    setSaving(true);
     try {
       if (editingUser) {
         const payload: any = {
@@ -84,6 +86,8 @@ export const UsersPage: React.FC = () => {
       loadData();
     } catch (err: any) {
       message.error(err.response?.data?.detail || 'Ошибка сохранения пользователя');
+    } finally {
+      setSaving(false);
     }
   };
 
@@ -199,10 +203,12 @@ export const UsersPage: React.FC = () => {
     },
   ];
 
+  const isEditingSelf = Boolean(editingUser && editingUser.id === currentUser?.id);
+
   return (
     <div>
       <Card style={{ marginBottom: 16 }}>
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+        <div className="page-header-bar">
           <div>
             <Title level={4} style={{ margin: 0 }}>Управление пользователями и правами доступа</Title>
             <Text type="secondary">Раздел доступен только администратору системы</Text>
@@ -219,6 +225,7 @@ export const UsersPage: React.FC = () => {
           columns={columns}
           rowKey="id"
           loading={loading}
+          scroll={{ x: 'max-content' }}
           pagination={false}
         />
       </Card>
@@ -229,6 +236,7 @@ export const UsersPage: React.FC = () => {
         open={isModalOpen}
         onCancel={() => setIsModalOpen(false)}
         onOk={() => form.submit()}
+        confirmLoading={saving}
         okText="Сохранить"
         cancelText="Отмена"
         width={550}
@@ -254,8 +262,9 @@ export const UsersPage: React.FC = () => {
             name="role"
             label="Роль и уровень доступа"
             rules={[{ required: true, message: 'Выберите роль' }]}
+            extra={isEditingSelf ? 'Нельзя понизить роль собственной учетной записи' : undefined}
           >
-            <Select>
+            <Select disabled={isEditingSelf}>
               <Option value="admin">Администратор (Полный доступ, управление правами, бэкапы)</Option>
               <Option value="dispatcher">Диспетчер (Внесение ТС, путевых, штрафов, пересадок, ТО)</Option>
               <Option value="viewer">Руководитель (Только просмотр и выгрузка отчетов)</Option>
@@ -265,13 +274,18 @@ export const UsersPage: React.FC = () => {
           <Form.Item
             name="password"
             label={editingUser ? 'Новый пароль (оставьте пустым, чтобы не менять)' : 'Пароль'}
-            rules={editingUser ? [] : [{ required: true, message: 'Введите пароль' }]}
+            rules={editingUser ? [{ min: 4, message: 'Минимум 4 символа' }] : [{ required: true, message: 'Введите пароль' }, { min: 4, message: 'Минимум 4 символа' }]}
           >
             <Input.Password prefix={<LockOutlined />} placeholder={editingUser ? '••••••••' : 'Введите пароль'} />
           </Form.Item>
 
-          <Form.Item name="is_active" label="Статус учетной записи" valuePropName="checked">
-            <Switch checkedChildren="Активен" unCheckedChildren="Заблокирован" />
+          <Form.Item
+            name="is_active"
+            label="Статус учетной записи"
+            valuePropName="checked"
+            extra={isEditingSelf ? 'Нельзя заблокировать собственную учетную запись' : undefined}
+          >
+            <Switch disabled={isEditingSelf} checkedChildren="Активен" unCheckedChildren="Заблокирован" />
           </Form.Item>
         </Form>
       </Modal>

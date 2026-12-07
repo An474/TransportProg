@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Card, Row, Col, Button, Typography, Space, Table, Tag, message } from 'antd';
 import {
-  DownloadOutlined, FileExcelOutlined, WarningOutlined
+  DownloadOutlined, FileExcelOutlined, WarningOutlined, ToolOutlined, SafetyCertificateOutlined
 } from '@ant-design/icons';
 import dayjs from 'dayjs';
 import { apiClient } from '../api/client';
@@ -11,13 +11,19 @@ const { Title, Text, Paragraph } = Typography;
 
 export const ReportsPage: React.FC = () => {
   const [vehicles, setVehicles] = useState<Vehicle[]>([]);
+  const [loadingVehicles, setLoadingVehicles] = useState(false);
   const [downloadingVehicles, setDownloadingVehicles] = useState(false);
   const [downloadingMemo, setDownloadingMemo] = useState(false);
+  const [downloadingFines, setDownloadingFines] = useState(false);
+  const [downloadingMaint, setDownloadingMaint] = useState(false);
 
   useEffect(() => {
-    apiClient.getVehicles().then((res) => {
-      setVehicles(res);
-    });
+    setLoadingVehicles(true);
+    apiClient
+      .getVehicles()
+      .then((res) => setVehicles(res))
+      .catch(() => message.error('Не удалось загрузить аналитику автопарка'))
+      .finally(() => setLoadingVehicles(false));
   }, []);
 
   const handleDownloadVehicles = async () => {
@@ -41,6 +47,30 @@ export const ReportsPage: React.FC = () => {
       message.error('Ошибка скачивания файла');
     } finally {
       setDownloadingMemo(false);
+    }
+  };
+
+  const handleDownloadFines = async () => {
+    setDownloadingFines(true);
+    try {
+      await apiClient.downloadFile('/reports/export/fines', `Fines_Registry_${dayjs().format('YYYYMMDD')}.xlsx`);
+      message.success('Реестр штрафов успешно выгружен');
+    } catch {
+      message.error('Ошибка скачивания файла');
+    } finally {
+      setDownloadingFines(false);
+    }
+  };
+
+  const handleDownloadMaintenance = async () => {
+    setDownloadingMaint(true);
+    try {
+      await apiClient.downloadFile('/reports/export/maintenance', `Maintenance_Registry_${dayjs().format('YYYYMMDD')}.xlsx`);
+      message.success('Реестр ТО и ремонтов успешно выгружен');
+    } catch {
+      message.error('Ошибка скачивания файла');
+    } finally {
+      setDownloadingMaint(false);
     }
   };
 
@@ -101,7 +131,7 @@ export const ReportsPage: React.FC = () => {
             }
           >
             <Paragraph type="secondary" style={{ marginBottom: 0 }}>
-              Выгружает актуальный срез всех 217+ автомобилей компании со всеми реквизитами: госномера, марки,
+              Выгружает актуальный срез всех {vehicles.length > 0 ? vehicles.length : '—'} автомобилей компании со всеми реквизитами: госномера, марки,
               компании-владельцы, подразделения, закрепленные водители, сроки техосмотра, страховки, номера карт ГСМ,
               цветовой светофор и пробег.
             </Paragraph>
@@ -134,6 +164,56 @@ export const ReportsPage: React.FC = () => {
             </Paragraph>
           </Card>
         </Col>
+
+        <Col xs={24} md={12}>
+          <Card
+            title={
+              <Space>
+                <SafetyCertificateOutlined style={{ color: '#fa8c16', fontSize: 20 }} />
+                <span>Полный реестр штрафов ПДД</span>
+              </Space>
+            }
+            extra={
+              <Button
+                icon={<DownloadOutlined />}
+                loading={downloadingFines}
+                onClick={handleDownloadFines}
+              >
+                Скачать Excel (.xlsx)
+              </Button>
+            }
+          >
+            <Paragraph type="secondary" style={{ marginBottom: 0 }}>
+              Выгружает все внесенные штрафы ПДД с датами нарушения, оповещения и оплаты, суммами,
+              автоматически определенными водителями, статусами и отметками о служебной записке.
+            </Paragraph>
+          </Card>
+        </Col>
+
+        <Col xs={24} md={12}>
+          <Card
+            title={
+              <Space>
+                <ToolOutlined style={{ color: '#1677ff', fontSize: 20 }} />
+                <span>Реестр ТО, ремонтов и эвакуации</span>
+              </Space>
+            }
+            extra={
+              <Button
+                icon={<DownloadOutlined />}
+                loading={downloadingMaint}
+                onClick={handleDownloadMaintenance}
+              >
+                Скачать Excel (.xlsx)
+              </Button>
+            }
+          >
+            <Paragraph type="secondary" style={{ marginBottom: 0 }}>
+              Выгружает все заявки на плановое ТО, ремонты, эвакуацию и кузовные работы с датами,
+              пробегом, подрядчиками (СТО), номерами документов (ЕРП/Акт) и стоимостью работ.
+            </Paragraph>
+          </Card>
+        </Col>
       </Row>
 
       {/* Analytics Breakdown Tables */}
@@ -142,6 +222,7 @@ export const ReportsPage: React.FC = () => {
           <Card title="Распределение по компаниям" size="small">
             <Table
               dataSource={companyData}
+              loading={loadingVehicles}
               rowKey="name"
               pagination={false}
               size="small"

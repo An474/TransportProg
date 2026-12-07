@@ -1,36 +1,53 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useState, useCallback } from 'react';
 import {
   Table, Card, Button, Input, Select, Tag, Space, Modal, Form,
-  Row, Col, DatePicker, message, Typography, Tooltip, Popconfirm, Switch, Alert, Divider
+  Row, Col, DatePicker, message, Typography, Tooltip, Popconfirm, Switch, Alert, Checkbox
 } from 'antd';
 import {
-  WarningOutlined, PlusOutlined, SearchOutlined, DownloadOutlined,
-  DollarOutlined, CheckCircleOutlined, UserOutlined, RobotOutlined, CarOutlined
+  PlusOutlined, SearchOutlined, DownloadOutlined, UploadOutlined,
+  EditOutlined, DeleteOutlined, RobotOutlined, CarOutlined,
+  QuestionCircleOutlined, ClearOutlined
 } from '@ant-design/icons';
+import { useSearchParams } from 'react-router-dom';
 import dayjs from 'dayjs';
 import { apiClient } from '../api/client';
 import { Fine, Vehicle, Driver } from '../types';
 import { useAuth } from '../context/AuthContext';
+import { ExcelImportModal } from '../components/ExcelImportModal';
+import { formatCurrency } from '../utils/formatters';
 
-const { Title, Text } = Typography;
+const { Text } = Typography;
 const { Option } = Select;
 
 export const FinesPage: React.FC = () => {
+  const [searchParams, setSearchParams] = useSearchParams();
   const [fines, setFines] = useState<Fine[]>([]);
   const [vehicles, setVehicles] = useState<Vehicle[]>([]);
   const [drivers, setDrivers] = useState<Driver[]>([]);
   const [loading, setLoading] = useState(false);
 
-  // Filters
+  // Filters (initialized from URL query params for Dashboard card navigation)
   const [searchQuery, setSearchQuery] = useState('');
-  const [selectedStatus, setSelectedStatus] = useState<string | undefined>();
+  const [selectedStatus, setSelectedStatus] = useState<string | undefined>(
+    () => searchParams.get('status') || undefined
+  );
+  const [unpaidOnly, setUnpaidOnly] = useState<boolean>(
+    () => searchParams.get('unpaid') === 'true'
+  );
   const [onlyMemo, setOnlyMemo] = useState(false);
 
   // Modal
   const [isModalOpen, setIsModalOpen] = useState(false);
+  const [isImportOpen, setIsImportOpen] = useState(false);
   const [editingFine, setEditingFine] = useState<Fine | null>(null);
   const [detectedDriverInfo, setDetectedDriverInfo] = useState<string | null>(null);
+  const [detectingDriver, setDetectingDriver] = useState(false);
+  const [togglingMemoId, setTogglingMemoId] = useState<number | null>(null);
   const [exportingMemo, setExportingMemo] = useState(false);
+  const [exportingAll, setExportingAll] = useState(false);
+  const [clearingMemo, setClearingMemo] = useState(false);
+  const [memoCount, setMemoCount] = useState(0);
+  const [saving, setSaving] = useState(false);
 
   const [form] = Form.useForm();
   const { hasRole } = useAuth();
@@ -47,38 +64,99 @@ export const FinesPage: React.FC = () => {
     }
   };
 
-  const loadData = async () => {
+  const handleExportAllFines = async () => {
+    setExportingAll(true);
+    try {
+      await apiClient.downloadFile(
+        '/reports/export/fines',
+        `Fines_Registry_${dayjs().format('YYYYMMDD')}.xlsx`,
+        {
+          query: searchQuery,
+          status: selectedStatus,
+          in_official_memo: onlyMemo ? true : undefined,
+        }
+      );
+      message.success('Реестр штрафов успешно выгружен в Excel');
+    } catch {
+      message.error('Ошибка выгрузки файла');
+    } finally {
+      setExportingAll(false);
+    }
+  };
+
+  const handleClearMemo = async () => {
+    setClearingMemo(true);
+    try {
+      const res = await apiClient.clearFinesMemo();
+      message.success(res.message || 'Список служебной записки очищен');
+      loadData();
+    } catch (err: any) {
+      message.error(err.response?.data?.detail || 'Ошибка очистки списка СБ');
+    } finally {
+      setClearingMemo(false);
+    }
+  };
+
+  const loadReferences = useCallback(async () => {
+    try {
+      const [vList, dList] = await Promise.all([
+        apiClient.getVehicles(),
+        apiClient.getDrivers(),
+      ]);
+      setVehicles(vList);
+      setDrivers(dList);
+    } catch {
+      message.error('Ошибка загрузки справочников');
+    }
+  }, []);
+
+  const loadData = useCallback(async () => {
     setLoading(true);
     try {
-      const [fList, vList, dList] = await Promise.all([
+      const [fList, memoList] = await Promise.all([
         apiClient.getFines({
           query: searchQuery,
           status: selectedStatus,
           in_official_memo: onlyMemo ? true : undefined,
         }),
-        apiClient.getVehicles(),
-        apiClient.getDrivers(),
+        apiClient.getMemoCandidates(),
       ]);
-      setFines(fList);
-      setVehicles(vList);
-      setDrivers(dList);
+      const rows = unpaidOnly
+        ? fList.filter((f) => !f.is_not_our_car && ['NEW', 'NOTIFIED', 'REFUSED', 'DISPUTED'].includes(f.status))
+        : fList;
+      setFines(rows);
+      setMemoCount(memoList.length);
     } catch {
       message.error('Ошибка загрузки штрафов');
     } finally {
       setLoading(false);
     }
-  };
+  }, [searchQuery, selectedStatus, onlyMemo, unpaidOnly]);
 
   useEffect(() => {
-    loadData();
-  }, [selectedStatus, onlyMemo]);
+    loadReferences();
+  }, [loadReferences]);
 
-  const handleSearch = () => {
-    loadData();
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      loadData();
+    }, searchQuery ? 300 : 0);
+    return () => clearTimeout(timer);
+  }, [loadData, searchQuery]);
+
+  const hasActiveFilters = Boolean(searchQuery || selectedStatus || onlyMemo || unpaidOnly);
+
+  const handleResetFilters = () => {
+    setSearchQuery('');
+    setSelectedStatus(undefined);
+    setUnpaidOnly(false);
+    setOnlyMemo(false);
+    setSearchParams({});
   };
 
   const handleOpenModal = (f?: Fine) => {
     setDetectedDriverInfo(null);
+    form.resetFields();
     if (f) {
       setEditingFine(f);
       form.setFieldsValue({
@@ -90,7 +168,6 @@ export const FinesPage: React.FC = () => {
       });
     } else {
       setEditingFine(null);
-      form.resetFields();
       form.setFieldsValue({
         status: 'NEW',
         accounting_date: dayjs(),
@@ -110,6 +187,7 @@ export const FinesPage: React.FC = () => {
       return;
     }
 
+    setDetectingDriver(true);
     try {
       const res = await apiClient.autoDetectDriver(vId, vDate.format('YYYY-MM-DD'));
       if (res.driver_id) {
@@ -122,10 +200,13 @@ export const FinesPage: React.FC = () => {
       }
     } catch {
       message.error('Ошибка автоопределения');
+    } finally {
+      setDetectingDriver(false);
     }
   };
 
   const handleSaveFine = async (values: any) => {
+    setSaving(true);
     try {
       const payload = {
         ...values,
@@ -146,6 +227,8 @@ export const FinesPage: React.FC = () => {
       loadData();
     } catch (err: any) {
       message.error(err.response?.data?.detail || 'Ошибка сохранения');
+    } finally {
+      setSaving(false);
     }
   };
 
@@ -160,12 +243,15 @@ export const FinesPage: React.FC = () => {
   };
 
   const handleToggleMemo = async (f: Fine) => {
+    setTogglingMemoId(f.id);
     try {
       await apiClient.updateFine(f.id, { in_official_memo: !f.in_official_memo });
       message.success(!f.in_official_memo ? 'Включен в служебку СБ' : 'Исключен из служебки СБ');
       loadData();
-    } catch {
-      message.error('Ошибка');
+    } catch (err: any) {
+      message.error(err.response?.data?.detail || 'Ошибка обновления отметки СБ');
+    } finally {
+      setTogglingMemoId(null);
     }
   };
 
@@ -213,7 +299,7 @@ export const FinesPage: React.FC = () => {
       dataIndex: 'amount',
       key: 'amount',
       width: 110,
-      render: (amt: number) => amt > 0 ? <b>{amt.toLocaleString()} ₸</b> : <Text type="secondary">—</Text>,
+      render: (amt: number) => amt > 0 ? <b>{formatCurrency(amt)}</b> : <Text type="secondary">—</Text>,
     },
     {
       title: 'Движение дат',
@@ -241,7 +327,7 @@ export const FinesPage: React.FC = () => {
         };
         const item = map[st] || { label: st, color: 'default' };
         return (
-          <Space direction="vertical" size={2}>
+          <Space orientation="vertical" size={2}>
             <Tag color={item.color}>{item.label}</Tag>
             {r.in_official_memo && <Tag color="magenta">В служебке СБ</Tag>}
           </Space>
@@ -262,22 +348,36 @@ export const FinesPage: React.FC = () => {
         <Space size="small">
           {hasRole(['admin', 'dispatcher']) && (
             <>
-              <Button size="small" onClick={() => handleOpenModal(r)}>Ред.</Button>
-              <Tooltip title={r.in_official_memo ? 'Убрать из служебки' : 'Включить в служебку СБ'}>
+              <Tooltip title="Редактировать">
+                <Button size="small" icon={<EditOutlined />} onClick={() => handleOpenModal(r)} />
+              </Tooltip>
+              <Tooltip
+                title={
+                  r.status === 'PAID'
+                    ? 'Оплаченный штраф не включается в служебку'
+                    : r.in_official_memo
+                      ? 'Нажмите, чтобы убрать из служебки СБ'
+                      : 'Включить в служебку СБ'
+                }
+              >
                 <Button
                   size="small"
                   type={r.in_official_memo ? 'primary' : 'default'}
-                  danger={!r.in_official_memo}
+                  danger={r.in_official_memo}
+                  loading={togglingMemoId === r.id}
+                  disabled={r.status === 'PAID' && !r.in_official_memo}
                   onClick={() => handleToggleMemo(r)}
                 >
-                  СБ
+                  {r.in_official_memo ? 'В СБ ✓' : '+ СБ'}
                 </Button>
               </Tooltip>
             </>
           )}
           {hasRole(['admin']) && (
             <Popconfirm title="Удалить штраф?" onConfirm={() => handleDeleteFine(r.id)} okText="Да" cancelText="Нет">
-              <Button size="small" danger>X</Button>
+              <Tooltip title="Удалить">
+                <Button size="small" danger icon={<DeleteOutlined />} />
+              </Tooltip>
             </Popconfirm>
           )}
         </Space>
@@ -295,17 +395,20 @@ export const FinesPage: React.FC = () => {
               prefix={<SearchOutlined />}
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              onPressEnter={handleSearch}
+              onPressEnter={loadData}
               allowClear
             />
           </Col>
-          <Col xs={12} sm={6} md={5}>
+          <Col xs={12} sm={6} md={4}>
             <Select
               placeholder="Статус оплаты"
               style={{ width: '100%' }}
               allowClear
               value={selectedStatus}
-              onChange={setSelectedStatus}
+              onChange={(val) => {
+                setSelectedStatus(val);
+                if (val) setUnpaidOnly(false);
+              }}
             >
               <Option value="NEW">Новый</Option>
               <Option value="NOTIFIED">Оповещен</Option>
@@ -315,35 +418,79 @@ export const FinesPage: React.FC = () => {
             </Select>
           </Col>
           <Col xs={12} sm={8} md={5}>
-            <Space>
-              <Text>Только для СБ:</Text>
+            <Space size={6}>
+              <Text>Только в служебке СБ:</Text>
               <Switch checked={onlyMemo} onChange={setOnlyMemo} />
+              <Tooltip title="Фильтр таблицы: показывает только штрафы, отмеченные кнопкой «СБ» — именно они попадут в выгрузку «Служебка в СБ (Excel)»">
+                <QuestionCircleOutlined style={{ color: '#8c8c8c', cursor: 'help' }} />
+              </Tooltip>
             </Space>
           </Col>
-          <Col xs={24} sm={12} md={7} style={{ textAlign: 'right' }}>
-            <Space>
-              <Button onClick={handleSearch} type="primary">Применить</Button>
-              {hasRole(['admin', 'dispatcher']) && (
-                <Button icon={<PlusOutlined />} type="primary" onClick={() => handleOpenModal()}>
-                  Внести штраф
-                </Button>
+          <Col xs={24} sm={24} md={8} style={{ textAlign: 'right' }}>
+            <Space wrap>
+              {hasActiveFilters && (
+                <Button onClick={handleResetFilters}>Сбросить</Button>
               )}
+              {hasRole(['admin', 'dispatcher']) && (
+                <>
+                  <Button icon={<UploadOutlined />} onClick={() => setIsImportOpen(true)}>
+                    Импорт Excel
+                  </Button>
+                  <Button icon={<PlusOutlined />} type="primary" onClick={() => handleOpenModal()}>
+                    Внести штраф
+                  </Button>
+                </>
+              )}
+              <Button
+                icon={<DownloadOutlined />}
+                loading={exportingAll}
+                onClick={handleExportAllFines}
+              >
+                Выгрузить штрафы (Excel)
+              </Button>
               <Button
                 icon={<DownloadOutlined />}
                 danger
                 loading={exportingMemo}
                 onClick={handleExportMemo}
               >
-                Служебка в СБ (Excel)
+                Служебка в СБ ({memoCount})
               </Button>
+              {hasRole(['admin', 'dispatcher']) && (
+                <Popconfirm
+                  title="Очистить список служебной записки?"
+                  description="Все штрафы будут сняты из текущей служебки СБ, но останутся в общем реестре."
+                  onConfirm={handleClearMemo}
+                  okText="Очистить"
+                  cancelText="Отмена"
+                  disabled={memoCount === 0}
+                >
+                  <Tooltip title="Снять отметку СБ со всех штрафов перед формированием новой служебки">
+                    <Button
+                      icon={<ClearOutlined />}
+                      loading={clearingMemo}
+                      disabled={memoCount === 0}
+                    >
+                      Очистить список СБ
+                    </Button>
+                  </Tooltip>
+                </Popconfirm>
+              )}
             </Space>
           </Col>
         </Row>
       </Card>
 
       <Card>
-        <div style={{ marginBottom: 12, display: 'flex', justifyContent: 'space-between' }}>
-          <Text strong>Всего штрафов в выборке: {fines.length}</Text>
+        <div style={{ marginBottom: 12, display: 'flex', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
+          <Space wrap>
+            <Text strong>Всего штрафов в выборке: {fines.length}</Text>
+            {unpaidOnly && <Tag color="purple">Фильтр: только неоплаченные</Tag>}
+            <Tag color="red">
+              Неоплачено: {fines.filter((f) => !f.is_not_our_car && f.status !== 'PAID').length} на сумму{' '}
+              {formatCurrency(fines.filter((f) => !f.is_not_our_car && f.status !== 'PAID').reduce((s, f) => s + (f.amount || 0), 0))}
+            </Tag>
+          </Space>
           <Text type="secondary">При внесении штрафа водитель на дату нарушения определяется автоматически</Text>
         </div>
         <Table
@@ -351,6 +498,7 @@ export const FinesPage: React.FC = () => {
           columns={columns}
           rowKey="id"
           loading={loading}
+          scroll={{ x: 'max-content' }}
           pagination={{ pageSize: 25 }}
         />
       </Card>
@@ -361,15 +509,29 @@ export const FinesPage: React.FC = () => {
         open={isModalOpen}
         onCancel={() => setIsModalOpen(false)}
         onOk={() => form.submit()}
+        confirmLoading={saving}
         okText="Сохранить"
         cancelText="Отмена"
         width={680}
       >
-        <Form form={form} layout="vertical" onFinish={handleSaveFine}>
+        <Form
+          form={form}
+          layout="vertical"
+          onFinish={handleSaveFine}
+          onValuesChange={(changed) => {
+            if (changed.status === 'PAID') {
+              const updates: Record<string, any> = { in_official_memo: false };
+              if (!form.getFieldValue('payment_date')) updates.payment_date = dayjs();
+              form.setFieldsValue(updates);
+            } else if (changed.status === 'NOTIFIED' && !form.getFieldValue('driver_notified_date')) {
+              form.setFieldsValue({ driver_notified_date: dayjs() });
+            }
+          }}
+        >
           <Row gutter={16}>
             <Col span={12}>
               <Form.Item name="vehicle_id" label="Автомобиль" rules={[{ required: true, message: 'Выберите автомобиль' }]}>
-                <Select showSearch placeholder="Выберите ТС" optionFilterProp="children">
+                <Select showSearch allowClear placeholder="Выберите ТС" optionFilterProp="children">
                   {vehicles.map((v) => (
                     <Option key={v.id} value={v.id}>
                       {v.plate_display} ({v.brand_model})
@@ -392,14 +554,14 @@ export const FinesPage: React.FC = () => {
               </Form.Item>
             </Col>
             <Col span={12} style={{ display: 'flex', alignItems: 'center', paddingTop: 8 }}>
-              <Button icon={<RobotOutlined />} onClick={handleAutoDetect} type="dashed" style={{ width: '100%' }}>
+              <Button icon={<RobotOutlined />} loading={detectingDriver} onClick={handleAutoDetect} type="dashed" style={{ width: '100%' }}>
                 Автоопределение водителя
               </Button>
             </Col>
           </Row>
 
           {detectedDriverInfo && (
-            <Alert message={detectedDriverInfo} type="info" showIcon style={{ marginBottom: 16 }} />
+            <Alert title={detectedDriverInfo} type="info" showIcon style={{ marginBottom: 16 }} />
           )}
 
           <Form.Item name="driver_id" label="Ответственный водитель">
@@ -452,12 +614,12 @@ export const FinesPage: React.FC = () => {
           <Row gutter={16}>
             <Col span={12}>
               <Form.Item name="in_official_memo" valuePropName="checked">
-                <Switch /> <span style={{ marginLeft: 8 }}>Включить в служебную записку для СБ</span>
+                <Checkbox>Включить в служебную записку для СБ</Checkbox>
               </Form.Item>
             </Col>
             <Col span={12}>
               <Form.Item name="is_not_our_car" valuePropName="checked">
-                <Switch /> <span style={{ marginLeft: 8 }}>Ошибочный (не наше авто)</span>
+                <Checkbox>Ошибочный (не наше авто)</Checkbox>
               </Form.Item>
             </Col>
           </Row>
@@ -467,6 +629,13 @@ export const FinesPage: React.FC = () => {
           </Form.Item>
         </Form>
       </Modal>
+
+      <ExcelImportModal
+        open={isImportOpen}
+        entity="fines"
+        onClose={() => setIsImportOpen(false)}
+        onSuccess={loadData}
+      />
     </div>
   );
 };

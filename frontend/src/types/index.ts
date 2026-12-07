@@ -35,11 +35,14 @@ export interface Vehicle {
   vin?: string;
   tech_passport_number?: string;
   tech_passport_date?: string;
+  tech_passport_url?: string;
   color?: string;
   fuel_card_number?: string;
   lease_contract?: string;
   insurance_expiry?: string;
+  insurance_url?: string;
   inspection_expiry?: string;
+  inspection_url?: string;
   inspection_interval_months: number;
   has_gps: boolean;
   has_branding: boolean;
@@ -64,6 +67,8 @@ export interface Driver {
   department_id?: number;
   department_name?: string;
   status: 'ACTIVE' | 'VACATION' | 'SICK_LEAVE' | 'DISMISSED' | 'SUSPENDED';
+  driving_contract_number?: string;
+  driving_contract_url?: string;
   notes?: string;
   current_vehicle_plate?: string;
   created_at: string;

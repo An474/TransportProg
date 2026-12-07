@@ -24,7 +24,7 @@ def run_frontend_build(root_dir):
         print("[1/2] Папка frontend не найдена, используется существующий dist.")
 
 def pack():
-    root_dir = os.path.dirname(os.path.abspath(__file__))
+    root_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     output_filename = os.path.join(root_dir, "LocalLogistic_Portable.zip")
     
     print("=" * 65)
@@ -42,18 +42,15 @@ def pack():
         "backend/app",
         "backend/data",
         "frontend/dist",
+        "docs",
         "run.py",
-        "start_local.bat",
-        "START.bat",
         "Запустить_Транспорт.bat",
-        "РУКОВОДСТВО_ПОЛЬЗОВАТЕЛЯ.pdf",
-        "РУКОВОДСТВО_ПОЛЬЗОВАТЕЛЯ.txt",
-        "РУКОВОДСТВО_ПОЛЬЗОВАТЕЛЯ.md",
         "README.md",
     ]
 
     excluded_dirs = {"venv", "node_modules", ".git", "__pycache__", ".pytest_cache", "updates"}
     excluded_extensions = {".pyc", ".log", ".tmp"}
+    excluded_files = {".secret_key"}
 
     with zipfile.ZipFile(output_filename, "w", zipfile.ZIP_DEFLATED, compresslevel=6) as zipf:
         for rel_path in include_paths:
@@ -72,7 +69,7 @@ def pack():
                     
                     for f in files:
                         _, ext = os.path.splitext(f)
-                        if ext in excluded_extensions:
+                        if f in excluded_files or ext in excluded_extensions:
                             continue
                         file_full = os.path.join(root, f)
                         file_rel = os.path.relpath(file_full, root_dir)

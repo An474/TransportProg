@@ -1,7 +1,7 @@
 from datetime import date
 from typing import List, Optional
 from fastapi import APIRouter, Depends, HTTPException
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, joinedload
 
 from app.core.database import get_db
 from app.models.models import DriverAssignment, Vehicle, Driver, User
@@ -18,7 +18,10 @@ def get_assignments(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user)
 ):
-    q = db.query(DriverAssignment)
+    q = db.query(DriverAssignment).options(
+        joinedload(DriverAssignment.driver),
+        joinedload(DriverAssignment.vehicle),
+    )
     if vehicle_id:
         q = q.filter(DriverAssignment.vehicle_id == vehicle_id)
     if driver_id:
@@ -56,11 +59,17 @@ def create_assignment(
     vehicle = db.query(Vehicle).filter(Vehicle.id == assign_in.vehicle_id).first()
     if not vehicle:
         raise HTTPException(status_code=404, detail="Автомобиль не найден")
+    if vehicle.status in ("WRITE_OFF", "SOLD"):
+        raise HTTPException(status_code=400, detail="Нельзя закрепить водителя за списанным или проданным автомобилем")
     driver = db.query(Driver).filter(Driver.id == assign_in.driver_id).first()
     if not driver:
         raise HTTPException(status_code=404, detail="Водитель не найден")
+    if driver.status in ("DISMISSED", "SUSPENDED"):
+        raise HTTPException(status_code=400, detail="Нельзя закрепить уволенного или отстраненного водителя")
+    if assign_in.end_date and assign_in.end_date < assign_in.start_date:
+        raise HTTPException(status_code=400, detail="Дата окончания не может быть раньше даты начала")
 
-    # If new assignment is PRIMARY or replacing active one, close previous active assignments on this car
+    # If new assignment is PRIMARY, close previous active assignments on this car (and ensure end_date >= start_date)
     if assign_in.assignment_type == "PRIMARY":
         prev_active = db.query(DriverAssignment).filter(
             DriverAssignment.vehicle_id == vehicle.id,
@@ -69,7 +78,9 @@ def create_assignment(
         for p in prev_active:
             p.is_active = False
             if not p.end_date:
-                p.end_date = assign_in.start_date
+                p.end_date = max(assign_in.start_date, p.start_date)
+
+    is_active = not (assign_in.end_date and assign_in.end_date < date.today())
 
     new_assign = DriverAssignment(
         vehicle_id=assign_in.vehicle_id,
@@ -78,7 +89,7 @@ def create_assignment(
         end_date=assign_in.end_date,
         assignment_type=assign_in.assignment_type,
         reason=assign_in.reason,
-        is_active=True,
+        is_active=is_active,
         notes=assign_in.notes
     )
     db.add(new_assign)
@@ -116,9 +127,12 @@ def deactivate_assignment(
     if not a:
         raise HTTPException(status_code=404, detail="Назначение не найдено")
     
+    if not a.is_active:
+        return {"status": "ok", "message": "Назначение уже деактивировано"}
+
     a.is_active = False
     if not a.end_date:
-        a.end_date = date.today()
+        a.end_date = max(date.today(), a.start_date)
     db.commit()
     record_audit(db, current_user, "ASSIGNMENT", a.id, "DEACTIVATE", {"plate": a.vehicle.plate_number, "driver": a.driver.full_name})
     return {"status": "ok", "message": "Назначение деактивировано"}

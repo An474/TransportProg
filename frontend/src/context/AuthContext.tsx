@@ -12,21 +12,50 @@ interface AuthContextType {
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
 
+function getStoredUser(): User | null {
+  const token = localStorage.getItem('access_token');
+  const storedUser = localStorage.getItem('user_data');
+  if (!token || !storedUser) return null;
+  try {
+    return JSON.parse(storedUser) as User;
+  } catch {
+    localStorage.removeItem('user_data');
+    return null;
+  }
+}
+
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const [user, setUser] = useState<User | null>(null);
-  const [loading, setLoading] = useState<boolean>(true);
+  const [user, setUser] = useState<User | null>(() => getStoredUser());
+  const [loading, setLoading] = useState<boolean>(() => Boolean(localStorage.getItem('access_token')));
 
   useEffect(() => {
     const token = localStorage.getItem('access_token');
-    const storedUser = localStorage.getItem('user_data');
-    if (token && storedUser) {
-      try {
-        setUser(JSON.parse(storedUser));
-      } catch {
-        localStorage.removeItem('user_data');
-      }
+    if (!token) {
+      return;
     }
-    setLoading(false);
+    let active = true;
+    apiClient
+      .getMe()
+      .then((me) => {
+        if (!active) return;
+        localStorage.setItem('user_data', JSON.stringify(me));
+        setUser(me);
+      })
+      .catch((err: any) => {
+        if (!active) return;
+        const status = err?.response?.status;
+        if (status === 401 || status === 403) {
+          localStorage.removeItem('access_token');
+          localStorage.removeItem('user_data');
+          setUser(null);
+        }
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
   }, []);
 
   const login = async (username: string, password: string) => {

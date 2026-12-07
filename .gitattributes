@@ -1,0 +1,7 @@
+*.sh text eol=lf
+Dockerfile text eol=lf
+docker-compose.yml text eol=lf
+.dockerignore text eol=lf
+.env.example text eol=lf
+deploy/* text eol=lf
+.github/** text eol=lf

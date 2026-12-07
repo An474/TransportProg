@@ -1,20 +1,42 @@
 from datetime import date
 from typing import List, Optional
-from fastapi import APIRouter, Depends, HTTPException, Query
-from sqlalchemy.orm import Session
+from fastapi import APIRouter, Depends, HTTPException
+from sqlalchemy.orm import Session, joinedload
 from sqlalchemy import or_
 
 from app.core.database import get_db
-from app.models.models import Vehicle, Company, Department, Driver, DriverAssignment, Fine, MaintenanceRecord, Waybill, User
+from app.models.models import Vehicle, DriverAssignment, Fine, MaintenanceRecord, Waybill, User
 from app.schemas.schemas import VehicleOut, VehicleCreate, VehicleUpdate
 from app.services.initial_data import normalize_plate, format_plate_display
 from app.api.deps import get_current_user, require_roles, record_audit
 
 router = APIRouter(prefix="/vehicles", tags=["Автопарк"])
 
-def enrich_vehicle(v: Vehicle, db: Session) -> dict:
+
+def _get_active_assignments_by_vehicle(db: Session, vehicle_ids: List[int]) -> dict[int, DriverAssignment]:
+    """Batch-fetches latest active DriverAssignment per vehicle_id to avoid N+1 queries."""
+    if not vehicle_ids:
+        return {}
+    rows = (
+        db.query(DriverAssignment)
+        .options(joinedload(DriverAssignment.driver))
+        .filter(
+            DriverAssignment.vehicle_id.in_(vehicle_ids),
+            DriverAssignment.is_active == True,
+        )
+        .order_by(DriverAssignment.id.desc())
+        .all()
+    )
+    mapping: dict[int, DriverAssignment] = {}
+    for row in rows:
+        if row.vehicle_id not in mapping:
+            mapping[row.vehicle_id] = row
+    return mapping
+
+
+def enrich_vehicle(v: Vehicle, db: Session, active_assign: Optional[DriverAssignment] = None, assign_loaded: bool = False) -> dict:
     today = date.today()
-    
+
     # Calculate insurance state
     days_ins = None
     ins_state = "UNSET"
@@ -40,10 +62,17 @@ def enrich_vehicle(v: Vehicle, db: Session) -> dict:
             insp_state = "OK"
 
     # Current active driver
-    active_assign = db.query(DriverAssignment).filter(
-        DriverAssignment.vehicle_id == v.id,
-        DriverAssignment.is_active == True
-    ).order_by(DriverAssignment.id.desc()).first()
+    if not assign_loaded:
+        active_assign = (
+            db.query(DriverAssignment)
+            .options(joinedload(DriverAssignment.driver))
+            .filter(
+                DriverAssignment.vehicle_id == v.id,
+                DriverAssignment.is_active == True,
+            )
+            .order_by(DriverAssignment.id.desc())
+            .first()
+        )
 
     driver_name = active_assign.driver.full_name if active_assign and active_assign.driver else None
     driver_phone = active_assign.driver.phone if active_assign and active_assign.driver else None
@@ -61,11 +90,14 @@ def enrich_vehicle(v: Vehicle, db: Session) -> dict:
         "vin": v.vin,
         "tech_passport_number": v.tech_passport_number,
         "tech_passport_date": v.tech_passport_date,
+        "tech_passport_url": v.tech_passport_url,
         "color": v.color,
         "fuel_card_number": v.fuel_card_number,
         "lease_contract": v.lease_contract,
         "insurance_expiry": v.insurance_expiry,
+        "insurance_url": v.insurance_url,
         "inspection_expiry": v.inspection_expiry,
+        "inspection_url": v.inspection_url,
         "inspection_interval_months": v.inspection_interval_months,
         "has_gps": v.has_gps,
         "has_branding": v.has_branding,
@@ -82,6 +114,7 @@ def enrich_vehicle(v: Vehicle, db: Session) -> dict:
         "created_at": v.created_at
     }
 
+
 @router.get("", response_model=List[VehicleOut])
 def get_vehicles(
     query: Optional[str] = None,
@@ -93,19 +126,22 @@ def get_vehicles(
     db: Session = Depends(get_db),
     current_user: User = Depends(get_current_user)
 ):
-    q = db.query(Vehicle)
+    q = db.query(Vehicle).options(
+        joinedload(Vehicle.company),
+        joinedload(Vehicle.department),
+    )
 
     if query:
         norm_q = normalize_plate(query)
-        q = q.filter(
-            or_(
-                Vehicle.plate_number.ilike(f"%{norm_q}%"),
-                Vehicle.brand_model.ilike(f"%{query}%"),
-                Vehicle.vin.ilike(f"%{query}%"),
-                Vehicle.notes.ilike(f"%{query}%"),
-                Vehicle.location_notes.ilike(f"%{query}%"),
-            )
-        )
+        clauses = [
+            Vehicle.brand_model.ilike(f"%{query}%"),
+            Vehicle.vin.ilike(f"%{query}%"),
+            Vehicle.notes.ilike(f"%{query}%"),
+            Vehicle.location_notes.ilike(f"%{query}%"),
+        ]
+        if norm_q:
+            clauses.append(Vehicle.plate_number.ilike(f"%{norm_q}%"))
+        q = q.filter(or_(*clauses))
     if company_id:
         q = q.filter(Vehicle.company_id == company_id)
     if department_id:
@@ -114,7 +150,11 @@ def get_vehicles(
         q = q.filter(Vehicle.status == status)
 
     vehicles = q.order_by(Vehicle.plate_number).all()
-    results = [enrich_vehicle(v, db) for v in vehicles]
+    assign_map = _get_active_assignments_by_vehicle(db, [v.id for v in vehicles])
+    results = [
+        enrich_vehicle(v, db, active_assign=assign_map.get(v.id), assign_loaded=True)
+        for v in vehicles
+    ]
 
     # Filter by calculated states if requested
     if insurance_state:
@@ -124,24 +164,40 @@ def get_vehicles(
 
     return results
 
+
 @router.get("/{vehicle_id}", response_model=VehicleOut)
 def get_vehicle(vehicle_id: int, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
-    v = db.query(Vehicle).filter(Vehicle.id == vehicle_id).first()
+    v = (
+        db.query(Vehicle)
+        .options(joinedload(Vehicle.company), joinedload(Vehicle.department))
+        .filter(Vehicle.id == vehicle_id)
+        .first()
+    )
     if not v:
         raise HTTPException(status_code=404, detail="Автомобиль не найден")
     return enrich_vehicle(v, db)
 
+
 @router.get("/{vehicle_id}/history")
 def get_vehicle_history(vehicle_id: int, db: Session = Depends(get_db), current_user: User = Depends(get_current_user)):
-    v = db.query(Vehicle).filter(Vehicle.id == vehicle_id).first()
+    v = (
+        db.query(Vehicle)
+        .options(joinedload(Vehicle.company), joinedload(Vehicle.department))
+        .filter(Vehicle.id == vehicle_id)
+        .first()
+    )
     if not v:
         raise HTTPException(status_code=404, detail="Автомобиль не найден")
-    
+
     # Driver assignments history
-    assignments = db.query(DriverAssignment).filter(
-        DriverAssignment.vehicle_id == vehicle_id
-    ).order_by(DriverAssignment.start_date.desc()).all()
-    
+    assignments = (
+        db.query(DriverAssignment)
+        .options(joinedload(DriverAssignment.driver))
+        .filter(DriverAssignment.vehicle_id == vehicle_id)
+        .order_by(DriverAssignment.start_date.desc())
+        .all()
+    )
+
     assign_list = [{
         "id": a.id,
         "driver_id": a.driver_id,
@@ -156,7 +212,13 @@ def get_vehicle_history(vehicle_id: int, db: Session = Depends(get_db), current_
     } for a in assignments]
 
     # Fines history
-    fines = db.query(Fine).filter(Fine.vehicle_id == vehicle_id).order_by(Fine.violation_date.desc()).all()
+    fines = (
+        db.query(Fine)
+        .options(joinedload(Fine.driver))
+        .filter(Fine.vehicle_id == vehicle_id)
+        .order_by(Fine.violation_date.desc())
+        .all()
+    )
     fine_list = [{
         "id": f.id,
         "notice_number": f.notice_number,
@@ -170,9 +232,12 @@ def get_vehicle_history(vehicle_id: int, db: Session = Depends(get_db), current_
     } for f in fines]
 
     # Maintenance history
-    maint = db.query(MaintenanceRecord).filter(
-        MaintenanceRecord.vehicle_id == vehicle_id
-    ).order_by(MaintenanceRecord.request_date.desc()).all()
+    maint = (
+        db.query(MaintenanceRecord)
+        .filter(MaintenanceRecord.vehicle_id == vehicle_id)
+        .order_by(MaintenanceRecord.request_date.desc())
+        .all()
+    )
     maint_list = [{
         "id": m.id,
         "request_date": m.request_date,
@@ -184,9 +249,33 @@ def get_vehicle_history(vehicle_id: int, db: Session = Depends(get_db), current_
         "description": m.description
     } for m in maint]
 
+    # Waybills history
+    waybills = (
+        db.query(Waybill)
+        .options(joinedload(Waybill.driver))
+        .filter(Waybill.vehicle_id == vehicle_id)
+        .order_by(Waybill.issue_date.desc(), Waybill.id.desc())
+        .all()
+    )
+    waybill_list = [{
+        "id": w.id,
+        "waybill_number": w.waybill_number,
+        "driver_id": w.driver_id,
+        "driver_name": w.driver.full_name if w.driver else None,
+        "period_month": w.period_month,
+        "issue_date": w.issue_date,
+        "valid_until": w.valid_until,
+        "start_odometer": w.start_odometer,
+        "end_odometer": w.end_odometer,
+        "total_distance": w.total_distance,
+        "status": w.status,
+        "is_lost": w.is_lost,
+    } for w in waybills]
+
     return {
         "vehicle": enrich_vehicle(v, db),
         "assignments": assign_list,
+        "waybills": waybill_list,
         "fines": fine_list,
         "maintenance": maint_list
     }
@@ -198,13 +287,21 @@ def create_vehicle(
     current_user: User = Depends(require_roles(["admin", "dispatcher"]))
 ):
     norm_plate = normalize_plate(v_in.plate_number)
-    disp_plate = format_plate_display(v_in.plate_number) if not v_in.plate_display else v_in.plate_display
+    if not norm_plate:
+        raise HTTPException(status_code=400, detail="Госномер автомобиля обязателен")
+    disp_plate = format_plate_display(norm_plate) if not v_in.plate_display else v_in.plate_display
 
     existing = db.query(Vehicle).filter(Vehicle.plate_number == norm_plate).first()
     if existing:
         raise HTTPException(status_code=400, detail=f"Автомобиль с госномером {norm_plate} уже зарегистрирован")
 
     v_data = v_in.model_dump()
+    if v_data.get("company_id") is not None:
+        if not db.query(Company.id).filter(Company.id == v_data["company_id"]).first():
+            raise HTTPException(status_code=404, detail="Компания не найдена")
+    if v_data.get("department_id") is not None:
+        if not db.query(Department.id).filter(Department.id == v_data["department_id"]).first():
+            raise HTTPException(status_code=404, detail="Подразделение не найдено")
     v_data["plate_number"] = norm_plate
     v_data["plate_display"] = disp_plate
 
@@ -227,8 +324,22 @@ def update_vehicle(
         raise HTTPException(status_code=404, detail="Автомобиль не найден")
     
     update_data = v_in.model_dump(exclude_unset=True)
-    if "plate_number" in update_data and update_data["plate_number"]:
+    for req_field in ("plate_number", "brand_model", "fuel_type", "status", "current_mileage", "inspection_interval_months", "has_gps", "has_branding"):
+        if req_field in update_data and update_data[req_field] is None:
+            raise HTTPException(status_code=400, detail=f"Поле {req_field} не может быть пустым")
+    if update_data.get("company_id") is not None:
+        if not db.query(Company.id).filter(Company.id == update_data["company_id"]).first():
+            raise HTTPException(status_code=404, detail="Компания не найдена")
+    if update_data.get("department_id") is not None:
+        if not db.query(Department.id).filter(Department.id == update_data["department_id"]).first():
+            raise HTTPException(status_code=404, detail="Подразделение не найдено")
+    if "plate_number" in update_data:
         norm = normalize_plate(update_data["plate_number"])
+        if not norm:
+            raise HTTPException(status_code=400, detail="Госномер автомобиля не может быть пустым")
+        duplicate = db.query(Vehicle).filter(Vehicle.plate_number == norm, Vehicle.id != vehicle_id).first()
+        if duplicate:
+            raise HTTPException(status_code=400, detail=f"Автомобиль с госномером {norm} уже зарегистрирован")
         update_data["plate_number"] = norm
         if "plate_display" not in update_data or not update_data["plate_display"]:
             update_data["plate_display"] = format_plate_display(norm)

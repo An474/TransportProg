@@ -1,5 +1,5 @@
-import React, { useState } from 'react';
-import { Layout, Menu, Button, Typography, Space, Tag, theme, Dropdown } from 'antd';
+import React, { useEffect, useState } from 'react';
+import { Layout, Menu, Button, Typography, Space, Tag, theme, Modal, Form, Input, message, Badge } from 'antd';
 import {
   DashboardOutlined,
   CarOutlined,
@@ -14,21 +14,58 @@ import {
   CloudDownloadOutlined,
   LogoutOutlined,
   UserOutlined,
+  LockOutlined,
   MenuUnfoldOutlined,
   MenuFoldOutlined,
 } from '@ant-design/icons';
 import { useNavigate, useLocation, Outlet } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
+import { apiClient } from '../api/client';
 
 const { Header, Sider, Content } = Layout;
-const { Text, Title } = Typography;
+const { Text } = Typography;
 
 export const MainLayout: React.FC = () => {
   const [collapsed, setCollapsed] = useState(false);
+  const [pwdModalOpen, setPwdModalOpen] = useState(false);
+  const [pwdLoading, setPwdLoading] = useState(false);
+  const [availableUpdate, setAvailableUpdate] = useState<any>(null);
+  const [pwdForm] = Form.useForm();
   const { user, logout, hasRole } = useAuth();
   const navigate = useNavigate();
   const location = useLocation();
   const { token } = theme.useToken();
+  const isAdmin = hasRole(['admin']);
+
+  useEffect(() => {
+    if (!isAdmin) return;
+    let active = true;
+    apiClient
+      .checkUpdates(false)
+      .then((res) => {
+        if (active && res?.has_update) {
+          setAvailableUpdate(res);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [isAdmin]);
+
+  const handleChangePassword = async (values: { current_password: string; new_password: string }) => {
+    setPwdLoading(true);
+    try {
+      await apiClient.changePassword(values.current_password, values.new_password);
+      message.success('Пароль успешно изменен');
+      setPwdModalOpen(false);
+      pwdForm.resetFields();
+    } catch (err: any) {
+      message.error(err.response?.data?.detail || 'Не удалось сменить пароль');
+    } finally {
+      setPwdLoading(false);
+    }
+  };
 
   const menuItems = [
     {
@@ -76,7 +113,7 @@ export const MainLayout: React.FC = () => {
       icon: <BarChartOutlined />,
       label: 'Отчеты и Выгрузка',
     },
-    ...(hasRole(['admin'])
+    ...(isAdmin
       ? [
           {
             key: '/users',
@@ -91,7 +128,13 @@ export const MainLayout: React.FC = () => {
           {
             key: '/backups',
             icon: <CloudDownloadOutlined />,
-            label: 'Резервные копии',
+            label: availableUpdate?.has_update ? (
+              <Badge dot status="success" offset={[8, 2]}>
+                <span style={{ color: 'inherit' }}>Резервные копии</span>
+              </Badge>
+            ) : (
+              'Резервные копии'
+            ),
           },
         ]
       : []),
@@ -109,12 +152,32 @@ export const MainLayout: React.FC = () => {
     viewer: 'Руководитель',
   };
 
+  const pageTitleMap: Record<string, string> = {
+    '/': 'Дашборд',
+    '/vehicles': 'Автопарк',
+    '/drivers': 'Водители',
+    '/assignments': 'Пересадки и замены',
+    '/waybills': 'Путевые листы',
+    '/fines': 'Штрафы и Служебки',
+    '/maintenance': 'ТО, Ремонты, Эвакуация',
+    '/fuel': 'Учет ГСМ',
+    '/reports': 'Отчеты и Выгрузка',
+    '/users': 'Пользователи',
+    '/audit': 'Журнал аудита',
+    '/backups': 'Резервные копии и Обновления',
+  };
+
+  const currentPageTitle = pageTitleMap[location.pathname] || 'Информационная система';
+
   return (
     <Layout style={{ minHeight: '100vh' }}>
       <Sider
         collapsible
+        breakpoint="lg"
+        collapsedWidth={64}
         collapsed={collapsed}
         onCollapse={(value) => setCollapsed(value)}
+        trigger={null}
         width={250}
         style={{
           background: '#001529',
@@ -152,25 +215,43 @@ export const MainLayout: React.FC = () => {
 
       <Layout>
         <Header style={{
-          padding: '0 24px',
+          padding: '8px 24px',
+          minHeight: 64,
+          height: 'auto',
+          lineHeight: 'normal',
           background: token.colorBgContainer,
           display: 'flex',
           alignItems: 'center',
           justifyContent: 'space-between',
+          flexWrap: 'wrap',
+          gap: 12,
           borderBottom: '1px solid #f0f0f0',
           position: 'sticky',
           top: 0,
           zIndex: 10,
           boxShadow: '0 2px 8px rgba(0,0,0,0.06)'
         }}>
-          <Button
-            type="text"
-            icon={collapsed ? <MenuUnfoldOutlined /> : <MenuFoldOutlined />}
-            onClick={() => setCollapsed(!collapsed)}
-            style={{ fontSize: 16, width: 48, height: 48 }}
-          />
+          <Space align="center">
+            <Button
+              type="text"
+              icon={collapsed ? <MenuUnfoldOutlined /> : <MenuFoldOutlined />}
+              onClick={() => setCollapsed(!collapsed)}
+              style={{ fontSize: 16, width: 44, height: 44 }}
+            />
+            <Text strong style={{ fontSize: 16, color: '#1f2937' }}>{currentPageTitle}</Text>
+          </Space>
 
-          <Space size="middle">
+          <Space size="middle" wrap>
+            {isAdmin && availableUpdate?.has_update && (
+              <Tag
+                color="success"
+                icon={<CloudDownloadOutlined />}
+                style={{ cursor: 'pointer', padding: '4px 10px', fontSize: 13 }}
+                onClick={() => navigate('/backups')}
+              >
+                Доступна v{availableUpdate.latest_version}
+              </Tag>
+            )}
             <Tag color={roleColorMap[user?.role || ''] || 'default'} style={{ padding: '4px 10px', fontSize: 13 }}>
               {roleNameMap[user?.role || ''] || user?.role}
             </Tag>
@@ -178,6 +259,9 @@ export const MainLayout: React.FC = () => {
               <UserOutlined />
               <Text strong>{user?.full_name}</Text>
             </Space>
+            <Button icon={<LockOutlined />} type="text" onClick={() => setPwdModalOpen(true)}>
+              Сменить пароль
+            </Button>
             <Button icon={<LogoutOutlined />} danger type="text" onClick={logout}>
               Выйти
             </Button>
@@ -192,6 +276,57 @@ export const MainLayout: React.FC = () => {
           Информационная система транспортного отдела © 2026. Поддержка многопользовательской работы.
         </Layout.Footer>
       </Layout>
+
+      <Modal
+        title="Смена пароля"
+        open={pwdModalOpen}
+        onCancel={() => {
+          setPwdModalOpen(false);
+          pwdForm.resetFields();
+        }}
+        onOk={() => pwdForm.submit()}
+        confirmLoading={pwdLoading}
+        okText="Сохранить"
+        cancelText="Отмена"
+      >
+        <Form form={pwdForm} layout="vertical" onFinish={handleChangePassword}>
+          <Form.Item
+            name="current_password"
+            label="Текущий пароль"
+            rules={[{ required: true, message: 'Введите текущий пароль' }]}
+          >
+            <Input.Password />
+          </Form.Item>
+          <Form.Item
+            name="new_password"
+            label="Новый пароль"
+            rules={[
+              { required: true, message: 'Введите новый пароль' },
+              { min: 4, message: 'Минимум 4 символа' },
+            ]}
+          >
+            <Input.Password />
+          </Form.Item>
+          <Form.Item
+            name="confirm_password"
+            label="Подтвердите новый пароль"
+            dependencies={['new_password']}
+            rules={[
+              { required: true, message: 'Подтвердите новый пароль' },
+              ({ getFieldValue }) => ({
+                validator(_, value) {
+                  if (!value || getFieldValue('new_password') === value) {
+                    return Promise.resolve();
+                  }
+                  return Promise.reject(new Error('Пароли не совпадают'));
+                },
+              }),
+            ]}
+          >
+            <Input.Password />
+          </Form.Item>
+        </Form>
+      </Modal>
     </Layout>
   );
 };
