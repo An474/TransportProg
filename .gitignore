@@ -6,6 +6,7 @@ __pycache__/
 .Python
 backend/venv/
 python_runtime/
+.tools/
 
 # Node & Frontend build
 node_modules/
